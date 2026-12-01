@@ -620,7 +620,12 @@ function editNode(task) {
     await markPast(task);
     editingId = null; persist(); render(); playSound("edit"); focusTaskEdit(task.id);
   });
-  box.addEventListener("keydown", (e) => { if (e.key === "Escape") { const id = task.id; editingId = null; render(); focusTaskEdit(id); } });
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();   // sinon le gestionnaire document ferme aussi le panneau d'ajout et vole le focus
+      const id = task.id; editingId = null; render(); focusTaskEdit(id);
+    }
+  });
   setTimeout(() => input.focus(), 0);
   return box;
 }
@@ -986,7 +991,12 @@ function projectEditNode(p) {
     await markPast(p);
     editingProject = null; persistProjects(); renderProjects(); playSound("edit"); focusProjectEdit(p.id);
   });
-  box.addEventListener("keydown", (e) => { if (e.key === "Escape") { const id = p.id; editingProject = null; renderProjects(); focusProjectEdit(id); } });
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();   // idem : l'Échap ne doit fermer que l'édition, pas le panneau d'ajout
+      const id = p.id; editingProject = null; renderProjects(); focusProjectEdit(id);
+    }
+  });
   setTimeout(() => input.focus(), 0);
   return box;
 }
