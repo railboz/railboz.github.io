@@ -2,7 +2,7 @@
 
 Site public (GitHub Pages) et code source de l'extension de gestion de tâches Zen Todo pour Firefox.
 
-Version 3.1.11 · [addons.mozilla.org/firefox/addon/zen-todo](https://addons.mozilla.org/firefox/addon/zen-todo/) · licence MIT (`extension/LICENSE`)
+Version du dépôt 3.1.12 ; la version publiée sur AMO reste 3.1.11 jusqu'à la soumission · [addons.mozilla.org/firefox/addon/zen-todo](https://addons.mozilla.org/firefox/addon/zen-todo/) · licence MIT (`extension/LICENSE`)
 
 ## Ce que contient ce dépôt
 
@@ -37,8 +37,10 @@ rechargement, donc l'URI de redirection OAuth change en développement (procédu
   du Drive de l'utilisateur (portées `drive.appdata` et `userinfo.email`).
 - Aucune mesure d'audience, aucun service tiers, aucun code distant.
 - Permissions : `storage`, `alarms`, `notifications`, `contextMenus`, `identity`, plus `sidePanel` côté Chrome.
-  Hôtes : `https://www.googleapis.com/*` et `https://oauth2.googleapis.com/*` ; côté Firefox uniquement
-  `https://*.extensions.allizom.org/*`, pour observer l'URL de retour OAuth sur Firefox pour Android.
+  Hôtes : côté Chrome, `https://www.googleapis.com/*` et `https://oauth2.googleapis.com/*` ; côté Firefox,
+  **uniquement** `https://*.extensions.allizom.org/*`, pour observer l'URL de retour OAuth sur Firefox pour
+  Android. Firefox ne déclare pas les deux hôtes Google : les API Google y répondent en CORS, et la CSP
+  `connect-src` les autorise dans les deux variantes.
 - Pas de `tabs`, pas de content script, pas de `web_accessible_resources`, pas de `externally_connectable`.
 - CSP stricte, identique dans les deux variantes : `default-src 'none'`, `script-src 'self'`, `connect-src`
   limité aux deux points d'entrée Google.
@@ -49,7 +51,7 @@ Détail : [privacy.html](privacy.html) et [`extension/zen-todo-3.1.4-firefox/SEC
 
 ```
 extension/
-  zen-todo-3.1.4-firefox/   variante Firefox (nom de dossier historique, version réelle 3.1.11)
+  zen-todo-3.1.4-firefox/   variante Firefox (nom de dossier historique, version réelle 3.1.12)
   zen-todo-3.1.3-chrome/    variante Chrome/Opera (service worker, side_panel)
   make-zips.ps1             paquetage des deux zips
   LICENSE                   MIT
@@ -68,7 +70,7 @@ Tests :
 node tools/tests/run.mjs
 ```
 
-91 contrôles, aucune dépendance, pas de navigateur, pas de réseau. Le harnais vérifie la syntaxe JS,
+Les contrôles de `node tools/tests/run.mjs` (sans dépendance) doivent tous passer ; pas de navigateur, pas de réseau. Le harnais vérifie la syntaxe JS,
 l'absence de puits XSS, le contrat manifeste/CSP (permissions, hôtes exacts, `connect-src` confronté aux
 appels réellement émis), la dérive Firefox/Chrome, et teste `util.js`, `i18n.js` et `datepicker.js` dans une
 `vm` avec une fausse API `chrome`. Il n'y a pas de CI (`.github/` absent) : la suite est lancée localement.
