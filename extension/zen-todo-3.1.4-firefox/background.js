@@ -254,7 +254,11 @@ api.runtime.onMessage.addListener((m, sender, sendResponse) => {
   if (!sender || sender.id !== api.runtime.id) return;
   if (!m || typeof m.type !== "string") return;
   if (m.type === "zt:signin") run(() => Sync.signInFlow().catch(() => {}));
-  if (m.type === "zt:signout") run(() => Sync.signOut().catch(() => {}));
+  if (m.type === "zt:signout") {
+    // « signout-partial » doit atteindre le popup : réponse asynchrone, le canal reste ouvert.
+    run(() => Sync.signOut().catch(() => "err").then((r) => { try { sendResponse({ result: r }); } catch (e) {} }));
+    return true;
+  }
   if (m.type === "zt:dirty") run(() => Sync.markDirty());   // relais : la poussée survit à la fermeture du popup
 });
 

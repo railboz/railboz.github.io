@@ -1379,7 +1379,15 @@ async function refreshRestore() {
   $("restore-backup").hidden = !(backup && Array.isArray(backup.tasks) && Array.isArray(backup.projects));
 }
 $("sync-signin").addEventListener("click", () => { syncMsg(t("syncOpening")); api.runtime.sendMessage({ type: "zt:signin" }).catch(() => {}); });
-$("sync-out").addEventListener("click", () => { syncMsg(""); api.runtime.sendMessage({ type: "zt:signout" }).catch(() => {}); });
+$("sync-out").addEventListener("click", () => {
+  syncMsg("");
+  api.runtime.sendMessage({ type: "zt:signout" })
+    .then((res) => {
+      // Révocation Google impossible : le nettoyage local est fait, mais l'accès reste valide côté Google.
+      if (res && res.result === "signout-partial") syncMsg(t("signoutPartial"), true);
+    })
+    .catch(() => {});
+});
 $("sync-now").addEventListener("click", async () => {
   $("sync-now").disabled = true;
   let r = await Sync.syncNow();
