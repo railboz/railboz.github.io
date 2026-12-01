@@ -1,9 +1,16 @@
 # Intentional duplicate-file references in manifest.json.
 #
-# Format: <path relative to the variant directory> | <justification>
-# Chrome/Firefox reuse icon files in both "icons" and "action.default_icon",
-# and Firefox uses popup.html for both the toolbar popup and the sidebar panel.
-# Any OTHER duplicate reference is treated as a manifest bug by the harness.
-icons/icon-48.png | Same icon asset referenced by "icons" and "action.default_icon" (browser metadata reuse)
-icons/icon-96.png | Same icon asset referenced by "icons" and "action.default_icon" (browser metadata reuse)
-popup.html | Firefox uses popup.html for both action.default_popup and sidebar_action.default_panel (one shared UI)
+# Format: <regex matched against "<path> <label>"> | <justification>
+# The candidate is the *pair*: an entry for a path alone would justify every
+# future duplicate reference to that file, so every legitimate pair is listed.
+# Chrome and Firefox reuse the icon files in "icons", "action.default_icon" and
+# (Firefox) "sidebar_action.default_icon"; Firefox also reuses popup.html for
+# both the toolbar popup and the sidebar panel. Any OTHER pair is a manifest bug.
+^icons/icon-48\.png icons\[48\]$ | "icons" metadata for the 48 px icon
+^icons/icon-48\.png action\.default_icon\[48\]$ | toolbar button reuses the 48 px icon
+^icons/icon-48\.png sidebar_action\.default_icon\[48\]$ | Firefox sidebar button reuses the 48 px icon
+^icons/icon-96\.png icons\[96\]$ | "icons" metadata for the 96 px icon
+^icons/icon-96\.png action\.default_icon\[96\]$ | toolbar button reuses the 96 px icon
+^icons/icon-96\.png sidebar_action\.default_icon\[96\]$ | Firefox sidebar button reuses the 96 px icon
+^popup\.html action\.default_popup$ | Firefox toolbar popup
+^popup\.html sidebar_action\.default_panel$ | Firefox sidebar panel uses the same UI (one shared page)

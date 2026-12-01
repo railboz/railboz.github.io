@@ -54,6 +54,23 @@ export function lineOf(text, needle, occurrence = 1) {
   }
 }
 
+// Line of a JSON *key declaration* ("name": ...), not of the first occurrence of
+// the string anywhere in the file. `lineOf(text, "manifest_version")` used to
+// report line 1 (the opening brace) for a key on line 2, which sent readers to
+// the wrong place; a failure message must point at the offending key.
+export function keyLine(text, key) {
+  const needle = `"${key}"`;
+  let from = 0;
+  for (;;) {
+    const index = text.indexOf(needle, from);
+    if (index === -1) return lineOf(text, needle) || 1;
+    let i = index + needle.length;
+    while (i < text.length && /\s/.test(text[i])) i++;
+    if (text[i] === ":") return lineAt(text, index);
+    from = index + needle.length;
+  }
+}
+
 // Replace comments with spaces, preserving offsets and newlines, so line
 // numbers computed on the cleaned text match the original file. String and
 // template literals are skipped while looking for comment markers (a URL
