@@ -86,7 +86,22 @@ puis tapez `browser.identity.getRedirectURL()` dans la console.
   - `reauth` (session expirée) : les synchros automatiques (ouverture du panneau, réveil de 15 min) s'arrêtent
     jusqu'à une reconnexion manuelle — « Se connecter avec Google », ou le bouton « Synchroniser » qui propose
     la connexion. Un jeton refusé est oublié avant la nouvelle tentative : plus de requête vouée à l'échec à
-    chaque cycle.
+    chaque cycle. Le refus vérifié (401/403) est compté AVANT l'oubli du jeton : une session révoquée affiche
+    `reauth-transient` puis `reauth` au seuil, jamais un « réseau » permanent.
+  - `busy` : un autre cycle tient encore le verrou de synchro quand l'attente expire (45 s). Ce n'est jamais
+    un problème réseau : l'interface l'affiche pour ce que c'est et la demande peut être relancée aussitôt.
+  - **Quota de stockage plein** : la sauvegarde locale ne fait pas partie de la transaction — son échec
+    n'interrompt pas la synchro, mais l'état affiché devient `err` avec le détail « storage quota ».
+    L'état de synchro est alors écrit sous sa forme minimale pour rester visible malgré le quota.
+  - **Limite de débit Drive (429)** : une seule relance après l'en-tête `Retry-After` (plafonné à 60 s,
+    10 s par défaut, date HTTP acceptée). Si la relance est encore refusée, l'erreur porte le détail
+    distinct « rate-limited ».
+  - **Adresses Google et casse** : les adresses sont insensibles à la casse — toute identité est normalisée
+    en minuscules avant comparaison et mémorisation (`gAccount.email`, `gFileId.email`). Une simple
+    différence de casse ne déclenche ni reconnexion ni perte du cache de l'identifiant du fichier Drive.
+  - **Rappels du fond** : la liste `notified` est élaguée à chaque passage réussi — les entrées des tâches
+    supprimées ou rekeyées disparaissent, le chemin rapide de l'arrière-plan reste efficace et la clé ne
+    grossit pas sans borne.
 - **Se déconnecter** n'efface rien : les données restent sur l'appareil et dans le Drive. Le nettoyage local
   est toujours fait, même si la révocation distante échoue (hors ligne) ; dans ce cas `Sync.signOut()` renvoie
   `signout-partial` et l'accès peut être révoqué sur https://myaccount.google.com/permissions.
