@@ -584,7 +584,7 @@ async function doSyncLocked(force) {
     }
   }
   let fileId = await cachedFileId(email), remote = null;
-  const cachedId = fileId;
+  let cachedId = fileId;
   try {
     if (fileId) {
       try { remote = await readFile(fileId); }
@@ -598,8 +598,17 @@ async function doSyncLocked(force) {
       fileId = await findFile();
       if (fileId) remote = await readFile(fileId);
     }
-    // fichier vide/illisible : on repart sur un NOUVEAU fichier plutôt que d'échouer à chaque cycle
-    if (remote && remote.__corrupt === true) { fileId = null; remote = null; }
+    // Fichier vide/illisible : on GARDE l'identifiant et on repart d'un document vide en mémoire.
+    // L'écarter faisait prendre la branche « création » : deux appareils créaient alors chacun leur
+    // zen-todo.json, mémorisaient chacun leur id et ne se voyaient plus jamais (le Drive restait
+    // incomplet pour toujours, chaque cycle affichant « ok »). Le PATCH qui suit réécrit le fichier
+    // corrompu avec le document fusionné : auto-réparation, pour tous les appareils.
+    if (remote && remote.__corrupt === true) {
+      remote = null;
+      // L'identifiant venait du cache : on l'oublie, pour qu'un cycle qui échouerait avant l'envoi
+      // refasse une recherche au lieu de faire confiance à un id dont le contenu était illisible.
+      if (cachedId && fileId === cachedId) { await api.storage.local.remove("gFileId"); cachedId = null; }
+    }
   } catch (e) { const c = await errCode(e); await record(c, e && e.detail); return c; }
   if (remote !== null && (typeof remote !== "object" || Array.isArray(remote))) { await record("err"); return "err"; }   // cloud illisible : on ne l'écrase pas
   // L'état local est lu APRÈS l'attente réseau : une modification faite pendant la lecture distante n'est plus écrasée.
