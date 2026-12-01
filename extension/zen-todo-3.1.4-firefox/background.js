@@ -102,6 +102,18 @@ async function updateBadge(tasks, enabled, projects = [], force = false) {
   badgeState = next;
 }
 
+// Élagage : un rappel mémorisé dont la tâche a disparu (supprimée ou rekeyée) restait pour
+// toujours — la signature du chemin rapide ne concordait plus et `notified` grossissait sans
+// borne. Seuls les identifiants encore présents survivent ; les valeurs de `keep` priment.
+function pruneNotified(fresh, items, keep) {
+  const base = (fresh && typeof fresh === "object") ? fresh : {};
+  const ids = new Set(items.map((t) => t.id));
+  const out = {};
+  for (const k of Object.keys(base)) if (ids.has(k)) out[k] = base[k];
+  for (const k of Object.keys(keep)) out[k] = keep[k];
+  return out;
+}
+
 async function sync(force = false) {
   const s = await api.storage.local.get({ tasks: [], projects: [], notified: {}, lang: null, badge: true, bgSig: null });
   s.tasks = parseList(s.tasks, sanitizeTask, "x");
@@ -186,7 +198,7 @@ async function sync(force = false) {
   // l'écriture pour ne pas écraser une mémorisation faite par un autre passage entre-temps.
   if (ok) {
     const { notified: fresh } = await api.storage.local.get({ notified: {} });
-    const notified = (fresh && typeof fresh === "object") ? { ...fresh, ...keep } : keep;
+    const notified = pruneNotified(fresh, items, keep);
     if (JSON.stringify(notified) !== JSON.stringify(fresh)) writes.notified = notified;
   }
   if (ok && s.bgSig !== finalSig) writes[SIG_KEY] = finalSig;
