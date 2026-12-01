@@ -350,7 +350,7 @@ function render() {
     normal.forEach(([task, idx]) => list.appendChild(taskNode(task, idx, true)));
   }
   enterId = null; doneId = null;
-  if (currentTab === "projects") renderProjects(); else updateHeader();
+  if (currentTab === "projects") renderProjectsKeepInput(); else updateHeader();
   restoreFocus(focus);
   syncSheet();
 }
@@ -620,7 +620,12 @@ function editNode(task) {
     await markPast(task);
     editingId = null; persist(); render(); playSound("edit"); focusTaskEdit(task.id);
   });
-  box.addEventListener("keydown", (e) => { if (e.key === "Escape") { const id = task.id; editingId = null; render(); focusTaskEdit(id); } });
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();   // sinon le gestionnaire document ferme aussi le panneau d'ajout et vole le focus
+      const id = task.id; editingId = null; render(); focusTaskEdit(id);
+    }
+  });
   setTimeout(() => input.focus(), 0);
   return box;
 }
@@ -651,7 +656,10 @@ addDue.root.after(addRepeat.root);
    et le tri restent au-dessus, donc ils ne bougent pas quand le panneau s'ouvre ou se ferme.
    Le brouillon (note, date, répétition) survit à la fermeture : il n'est vidé qu'après un ajout. */
 function openAddPanel() {
-  if (IS_ANDROID || !addPanel.hidden) return;
+  // Le panneau n'a de sens que dans la vue « Tâches » : depuis Projets ou Options, le champ est
+  // masqué (#main-view[hidden]) donc focus() ne fait rien, et le formulaire resterait ouvert au
+  // retour. On ne touche pas non plus à aria-expanded, qui doit refléter ce qui est visible.
+  if (IS_ANDROID || inSettings || currentTab !== "tasks" || !addPanel.hidden) return;
   addPanel.hidden = false;
   addToggle.setAttribute("aria-expanded", "true");
   $("main-view").scrollTop = 0;
@@ -667,7 +675,11 @@ function closeAddPanel(toToggle) {
 function focusAddEntry() { (IS_ANDROID ? $("new-text") : addToggle).focus(); }
 addToggle.addEventListener("click", () => { if (addPanel.hidden) openAddPanel(); else closeAddPanel(false); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !addPanel.hidden) closeAddPanel(true); });
-document.addEventListener("mousedown", (e) => {
+// Fermeture au clic extérieur, en phase « click » et non « mousedown » : replier le panneau au
+// mousedown déplace la liste sous le curseur avant le mouseup, le navigateur émet alors le clic
+// sur l'ancêtre commun (#list), et l'action visée (recherche, tri, ✓, ✏, 🗑) est perdue : il
+// fallait cliquer deux fois. En phase click, les positions sont stables pendant tout le geste.
+document.addEventListener("click", (e) => {
   if (addPanel.hidden) return;
   if (addToggle.contains(e.target) || addPanel.contains(e.target)) return;
   closeAddPanel(false);   // clic à l'extérieur : on ferme sans voler le focus
@@ -979,7 +991,12 @@ function projectEditNode(p) {
     await markPast(p);
     editingProject = null; persistProjects(); renderProjects(); playSound("edit"); focusProjectEdit(p.id);
   });
-  box.addEventListener("keydown", (e) => { if (e.key === "Escape") { const id = p.id; editingProject = null; renderProjects(); focusProjectEdit(id); } });
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();   // idem : l'Échap ne doit fermer que l'édition, pas le panneau d'ajout
+      const id = p.id; editingProject = null; renderProjects(); focusProjectEdit(id);
+    }
+  });
   setTimeout(() => input.focus(), 0);
   return box;
 }
@@ -1402,7 +1419,14 @@ $("restore-backup").addEventListener("click", async () => {
 
 function applyLang(l, opts) {
   if (!isLang(l)) l = defaultLang();   // valeur absente/inconnue : langue du navigateur, jamais l'anglais par accident
-  setLang(l); applyStaticI18n(); render(); addDue.refresh(); addRepeat.refresh(); resetWipe(); resetRestore();
+  setLang(l); applyStaticI18n(); render();
+  // addDue.refresh() réécrit le champ date depuis sa valeur interne : une date à moitié tapée (ou
+  // invalide) serait effacée quand la synchro réécrit `lang`. On saute ce seul rafraîchissement
+  // tant que la saisie n'est pas encore une date valide ; le reste de la langue s'applique.
+  const dueInput = addDue.root.querySelector("input");
+  const dueDirty = !!dueInput && dueInput.value.trim() !== "" && addDue.get() === null;
+  if (!dueDirty) addDue.refresh();
+  addRepeat.refresh(); resetWipe(); resetRestore();
   // Au démarrage, les raccourcis (3 appels api.commands.getAll) attendent la première peinture :
   // ils ne sont pas nécessaires à l'affichage de la liste.
   if (!(opts && opts.deferShortcuts)) loadShortcut();
