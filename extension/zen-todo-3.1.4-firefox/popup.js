@@ -1414,8 +1414,10 @@ $("sort-select-settings").addEventListener("change", () => {
 const _markDirty = Sync.markDirty.bind(Sync);
 Sync.markDirty = () => { _markDirty(); api.runtime.sendMessage({ type: "zt:dirty" }).catch(() => {}); };
 function syncMsg(txt, err) { const m = $("sync-msg"); m.textContent = txt || ""; m.classList.toggle("err", !!err); }
+// « busy » (une synchronisation est déjà en cours) n'est pas une erreur : message neutre,
+// pas de repli sur l'erreur réseau et pas de style rouge.
 function syncKey(code) {
-  return code === "ok" ? "syncOk" : code === "network" ? "syncNet" : code === "reauth" ? "syncReauth" : code === "signin" || code === "nosetup" ? "syncSignInErr" : "syncErr";
+  return code === "ok" ? "syncOk" : code === "network" ? "syncNet" : code === "reauth" ? "syncReauth" : code === "busy" ? "syncBusy" : code === "signin" || code === "nosetup" ? "syncSignInErr" : "syncErr";
 }
 function syncStateText(s) { return t(syncKey(s.code)) + (s.detail ? " — " + s.detail : ""); }
 let restoreArmed = false;
@@ -1441,7 +1443,8 @@ async function renderSyncUI(snapshot) {
     ind.hidden = !ok;
     if (ok) {
       // Une erreur reste visible jusqu'à la prochaine synchronisation réussie (record("ok")).
-      const bad = !!acct && syncState && syncState.code !== "ok";
+      // « busy » n'est pas une erreur : l'indicateur reste neutre.
+      const bad = !!acct && syncState && syncState.code !== "ok" && syncState.code !== "busy";
       ind.classList.toggle("off", !acct);
       ind.classList.toggle("on", !!acct && !bad);
       ind.classList.toggle("err", !!bad);
@@ -1454,8 +1457,8 @@ async function renderSyncUI(snapshot) {
   $("sync-email").textContent = acct.email || t("syncTitle");
   $("sync-last").textContent = lastSync ? t("syncLast", { t: new Date(lastSync).toLocaleString(locale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) }) : "";
   // Dernière erreur : afficher aussi le détail renvoyé par Google (API désactivée, portée refusée…)
-  // tant qu'une synchronisation n'a pas réussi.
-  if (syncState && syncState.code !== "ok") syncMsg(syncStateText(syncState), true);
+  // tant qu'une synchronisation n'a pas réussi. « busy » s'affiche sans le style d'erreur.
+  if (syncState && syncState.code !== "ok") syncMsg(syncStateText(syncState), syncState.code !== "busy");
 }
 /* Le bouton « restaurer » ne dépend que de l'existence de `backup`. Cette copie complète des tâches
    et des projets est lue ici (renderSyncUI n'est appelé qu'après la première peinture, et les
@@ -1484,7 +1487,7 @@ $("sync-now").addEventListener("click", async () => {
     syncMsg(t("syncOpening"));
     api.runtime.sendMessage({ type: "zt:signin" }).catch(() => {});
   } else {
-    syncMsg(t(syncKey(r)), r !== "ok");
+    syncMsg(t(syncKey(r)), r !== "ok" && r !== "busy");
   }
   renderSyncUI();
 });
@@ -1658,7 +1661,7 @@ api.storage.onChanged.addListener((ch) => {
   if (ch.syncState) {
     const s = ch.syncState.newValue;
     if (s && typeof s.code === "string" && Date.now() - (Number(s.time) || 0) < 120000) {
-      syncMsg(syncStateText(s), s.code !== "ok");
+      syncMsg(syncStateText(s), s.code !== "ok" && s.code !== "busy");
     }
     scheduleSyncUI();
   }
