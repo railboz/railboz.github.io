@@ -8,6 +8,7 @@ import { isFile, lineOf, parseAllowList, readText } from "../lib/source.mjs";
 import {
   API_PERMISSIONS,
   EXPECTED_CSP_TEXT,
+  EXPECTED_HOST_PERMISSIONS,
   OPTIONAL_KEY,
   PERMISSION_KEYS,
   cspDiff,
@@ -225,6 +226,20 @@ export function register(suite) {
         if (typeof entry === "string") {
           if (seen.has(entry)) problems.push(`${rel}:${line}: host permission "${entry}" is listed twice`);
           seen.add(entry);
+        }
+      }
+      // Exact set, both directions: a missing entry silently breaks the feature
+      // it was added for, an extra one widens the surface.
+      const expected = EXPECTED_HOST_PERMISSIONS.get(variant.id) || [];
+      const actual = entries.filter((entry) => typeof entry === "string");
+      for (const entry of expected) {
+        if (!actual.includes(entry)) {
+          problems.push(`${rel}:${cspLine}: host_permissions is missing "${entry}" (the ${variant.id} package needs it)`);
+        }
+      }
+      for (const entry of actual) {
+        if (!expected.includes(entry)) {
+          problems.push(`${rel}:${entryLine(text, entry)}: host_permissions must not contain "${entry}" (not one of the ${expected.length} documented ${variant.id} patterns)`);
         }
       }
       if (problems.length) throw new Error(problems.join("\n"));
