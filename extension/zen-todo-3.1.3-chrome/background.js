@@ -181,7 +181,14 @@ async function sync(force = false) {
   // c'est exactement ce que le getAll du prochain réveil observera si la réconciliation a abouti.
   const finalSig = buildSig(items, fires, keep, s.badge, s.lang, now, alarmsSig(desired, true, true));
   const writes = {};
-  if (JSON.stringify(keep) !== JSON.stringify(s.notified)) writes.notified = keep;
+  // `notified` n'est écrit que si le passage a réussi : une notification dont l'émission a échoué
+  // ne doit pas être mémorisée comme envoyée (elle ne repartirait jamais). Relecture juste avant
+  // l'écriture pour ne pas écraser une mémorisation faite par un autre passage entre-temps.
+  if (ok) {
+    const { notified: fresh } = await api.storage.local.get({ notified: {} });
+    const notified = (fresh && typeof fresh === "object") ? { ...fresh, ...keep } : keep;
+    if (JSON.stringify(notified) !== JSON.stringify(fresh)) writes.notified = notified;
+  }
   if (ok && s.bgSig !== finalSig) writes[SIG_KEY] = finalSig;
   if (Object.keys(writes).length) await api.storage.local.set(writes);
 }
