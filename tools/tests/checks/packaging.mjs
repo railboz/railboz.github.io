@@ -46,10 +46,22 @@ function parseTargets(text, scriptDir) {
   return targets;
 }
 
+// Zip version: either pinned literally in `param([string]$Version = "x.y.z")`, or
+// single-sourced from the Firefox manifest when the default is empty (the script then
+// reads it at run time). Both forms are accepted; an empty default only passes when the
+// script really resolves the version from the manifest it packages.
 function parseDefaultVersion(text, rel) {
-  const match = /param\s*\(\s*\[string\]\s*\$Version\s*=\s*"([^"]+)"\s*\)/.exec(text);
+  const match = /param\s*\(\s*\[string\]\s*\$Version\s*=\s*"([^"]*)"\s*\)/.exec(text);
   if (!match) throw new Error(`${rel}: cannot find "param([string]$Version = \"...\")"; the check needs the declared zip version`);
-  return match[1];
+  const declared = match[1];
+  const sourceManifest = VARIANTS.find((variant) => variant.id === "firefox").dir.split("/").pop() + "/manifest.json";
+  if (!declared) {
+    if (!text.includes(sourceManifest)) {
+      throw new Error(`${rel}: param($Version = "") but the script never reads ${sourceManifest}; the zip version would be undefined`);
+    }
+    return { version: JSON.parse(readText(`${VARIANTS.find((variant) => variant.id === "firefox").dir}/manifest.json`)).version, declared: false, source: sourceManifest };
+  }
+  return { version: declared, declared: true, source: `param($Version = "${declared}")` };
 }
 
 // Files of `target.dir` that the script would write, relative to that folder.
@@ -74,7 +86,7 @@ export function register(suite) {
   }
   const scriptDir = rel.split("/").slice(0, -1).join("/");
   const targets = parseTargets(text, scriptDir);
-  const version = parseDefaultVersion(text, rel);
+  const { version, declared, source } = parseDefaultVersion(text, rel);
 
   suite.test("packaging: make-zips.ps1 builds exactly the two packaged variants", () => {
     const problems = [];
@@ -116,7 +128,7 @@ export function register(suite) {
     });
     for (const entry of versions) {
       if (entry.version !== version) {
-        problems.push(`${rel}: param($Version = "${version}") but ${entry.manifestRel} ships version "${entry.version}"; the zip name and its manifest would disagree`);
+        problems.push(`${rel}: ${source} but ${entry.manifestRel} ships version "${entry.version}"; the zip name and its manifest would disagree`);
       }
     }
     if (new Set(versions.map((entry) => entry.version)).size > 1) {
