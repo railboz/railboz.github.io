@@ -60,6 +60,11 @@ async function accountHint() {
   } catch (e) { return ""; }
 }
 
+// Les adresses Google sont insensibles à la casse : toute identité est normalisée en minuscules
+// avant comparaison et avant mémorisation (gAccount.email, gFileId.email). Comparer en l'état
+// faisait d'une simple différence de casse un « autre compte » : reauth définitif ou cache perdu.
+const normEmail = (e) => (typeof e === "string" ? e.toLowerCase() : "");
+
 // Analyse une URL de retour : vérifie l'état anti-CSRF et extrait le jeton.
 function parseAuthRedirect(final, state) {
   try {
@@ -212,7 +217,13 @@ function withTimeout(opts) {
 // état « network », compteur inchangé, aucune escalade.
 async function noteTransient(detail, status) {
   if (typeof navigator !== "undefined" && navigator.onLine === false) { await record("network", detail); return "network"; }
-  if (status !== 401 && status !== 403) { await record("network", detail); return "network"; }
+  if (status !== 401 && status !== 403) {
+    // Une session expirée VÉRIFIÉE n'est jamais requalifiée en panne réseau par une observation non
+    // concluante (status 0, 5xx) : l'escalade en « reauth » reste affichée et arrête la synchro auto.
+    const { syncState } = await api.storage.local.get({ syncState: null });
+    if (syncState && syncState.code === "reauth") return "reauth";
+    await record("network", detail); return "network";
+  }
   const { syncTransientFails } = await api.storage.local.get({ syncTransientFails: 0 });
   const n = (Number(syncTransientFails) || 0) + 1;
   await api.storage.local.set({ syncTransientFails: n });
@@ -249,16 +260,16 @@ async function getToken(force) {
   // n'est pas forcément celui qui a autorisé l'extension (login_hint vide après un échec de fetchEmail).
   // Mémoriser un tel jeton écrirait les tâches dans le appDataFolder d'un AUTRE compte : on vérifie donc
   // l'identité du porteur avant de garder quoi que ce soit.
-  const expected = await accountHint();
+  const expected = normEmail(await accountHint());
   const who = await userinfo(res.token);
-  if (expected && who.email && who.email !== expected) { await record("reauth"); return null; }   // autre compte : DUR, rien n'est mémorisé
+  if (expected && who.email && normEmail(who.email) !== expected) { await record("reauth"); return null; }   // autre compte : DUR, rien n'est mémorisé
   // Identité invérifiable : transitoire. On ne mémorise pas le jeton (invariant : jamais de jeton
   // rattaché à un compte non vérifié) et on réessaiera au cycle suivant. Un 401/403 est un refus
   // vérifié (compté) ; un status 0 ou 5xx est une panne réseau (jamais comptée).
   if (!who.email) { await noteTransient(undefined, who.status); return null; }
   // Compte enregistré inconnu (échec de userinfo à la connexion) mais identité résolue : on répare
   // l'e-mail au lieu de refuser indéfiniment.
-  if (!expected) await api.storage.local.set({ gAccount: { email: who.email, ts: Date.now() } });
+  if (!expected) await api.storage.local.set({ gAccount: { email: normEmail(who.email), ts: Date.now() } });
   await api.storage.local.set({ gToken: res, syncTransientFails: 0 });
   return res.token;
 }
@@ -301,7 +312,7 @@ async function fetchEmailRetry(token) {
    car mémoriser un jeton non rattaché à un compte vérifié casserait l'invariant de getToken. */
 async function finishSignIn(res) {
   await api.storage.local.set({ gToken: res, gAccount: { email: "", ts: Date.now() }, lastSync: 0 });
-  const email = await fetchEmailRetry(res.token);
+  const email = normEmail(await fetchEmailRetry(res.token));   // mémorisé en minuscules : Google ignore la casse
   const done = { gAccount: { email, ts: Date.now() } };
   if (email) done.syncTransientFails = 0;   // identité connue : le compteur d'échecs transitoires repart à zéro
   await api.storage.local.set(done);
@@ -341,8 +352,15 @@ Sync.signOut = async () => {
 async function record(code, detail) {   // rend le résultat visible dans l'interface (diagnostic)
   const state = { code, time: Date.now() };
   if (detail) state.detail = cleanText(String(detail), 300);
-  try { await api.storage.local.set({ syncState: state }); } catch (e) {}
+  try { await api.storage.local.set({ syncState: state }); }
+  catch (e) {
+    // Quota plein : retenter la forme minimale {code, time}. Avaler l'échec laissait l'interface
+    // afficher un ancien « ok » alors que le cycle venait d'échouer.
+    if (!isQuotaErr(e)) return;
+    try { await api.storage.local.set({ syncState: { code: state.code, time: state.time } }); } catch (e2) {}
+  }
 }
+const isQuotaErr = (e) => /quota/i.test(String(((e && (e.name || "")) + " " + (e && (e.message || ""))) || ""));
 // Message d'erreur renvoyé par Google (ex. « Google Drive API has not been used in project… »).
 // Sans lui, l'interface ne peut afficher qu'un « Échec de la synchronisation » générique.
 function detailOf(txt) {
@@ -361,6 +379,7 @@ async function gfetch(url, opts = {}) {
   if (!tk) throw new Error("noauth");
   const call = (token) => fetch(url, withTimeout({ ...opts, cache: "no-store", headers: { ...(opts.headers || {}), Authorization: "Bearer " + token } }));
   let r = await call(tk);
+  let cur = tk;
   if (r.status === 401 || r.status === 403) {
     // 403 : seul un refus de portée (reason=insufficientPermissions) est un problème de jeton ; les
     // autres 403 (quota, fichier interdit) restent des erreurs ordinaires traitées plus bas.
@@ -370,21 +389,49 @@ async function gfetch(url, opts = {}) {
     const scope = r.status === 403 && /insufficientPermissions/i.test(txt);
     const detail = txt ? detailOf(txt) : "";
     if (r.status === 403 && !scope) { const err = new Error("http:403"); if (detail) err.detail = detail; throw err; }
-    // Jeton refusé ou portées retirées : on l'oublie AVANT de renégocier, sinon chaque cycle
-    // repayait une requête vouée à l'échec avec le même jeton mort (escalade en ~45 min).
+    // Refus VÉRIFIÉ (jeton refusé ou portées retirées) : le compter AVANT d'oublier le jeton. L'oublier
+    // d'abord laissait la vérification de repli sans jeton (status 0 → « network ») : la preuve du 401/403
+    // était jetée, le compteur ne se remplissait jamais et une session révoquée restait « réseau » à vie.
+    if (!scope) await noteTransient(detail, r.status);
     await api.storage.local.remove("gToken");
     if (scope) { await record("reauth", detail); throw new Error("noauth"); }   // reconnexion manuelle obligatoire
     const tk2 = await getToken(true);
     if (!tk2) throw new Error("noauth");
     r = await call(tk2);
+    cur = tk2;
   }
   if (!r.ok) {
     const detail = await apiErrorDetail(r);
+    // 429 : une seule relance après Retry-After (plafonné à 60 s, 10 s par défaut, date HTTP acceptée).
+    // Si la relance est encore refusée, le détail est distinct (« rate-limited ») au lieu d'un texte générique.
+    if (r.status === 429) {
+      await new Promise((ok) => setTimeout(ok, retryAfterMs(r.headers, 60000, 10000)));
+      r = await call(cur);
+      if (!r.ok) {
+        const err = new Error("http:" + r.status);
+        if (r.status === 429) err.detail = "rate-limited";
+        else { const d2 = await apiErrorDetail(r); if (d2) err.detail = d2; }
+        throw err;
+      }
+      return r;
+    }
     const err = new Error("http:" + r.status);
     if (detail) err.detail = detail;
     throw err;
   }
   return r;
+}
+// Retry-After d'un 429 : secondes ou date HTTP, plafonné, valeur par défaut si l'en-tête manque.
+function retryAfterMs(headers, cap, dflt) {
+  const raw = (headers && typeof headers.get === "function") ? headers.get("Retry-After") : "";
+  const txt = String(raw == null ? "" : raw).trim();
+  if (txt !== "") {
+    const secs = Number(txt);
+    if (Number.isFinite(secs) && secs >= 0) return Math.min(Math.floor(secs * 1000), cap);
+    const date = Date.parse(txt);
+    if (Number.isFinite(date)) return Math.max(0, Math.min(date - Date.now(), cap));
+  }
+  return dflt;
 }
 // Délai dépassé ou requête annulée = réseau (jamais « reauth ») : AbortSignal.timeout rejette un
 // AbortError/DOMException sans « network » dans le message, il faut donc le nommer explicitement.
@@ -565,6 +612,7 @@ function syncErrCode(e) {
 /* Code d'erreur d'un cycle : « noauth » = plus de jeton vérifié, cas déjà qualifié (dur ou
    transitoire) par getToken/noteTransient — on ne le requalifie pas en « reauth » ici. */
 async function errCode(e) {
+  if (e && e.busy) { await record("busy"); return "busy"; }   // verrou tenu : jamais présenté comme un réseau en panne
   return String((e && e.message) || e) === "noauth" ? await authCode() : syncErrCode(e);
 }
 // Comparaison insensible à l'ordre des listes ET à l'ordre des clés de tous les objets :
@@ -608,13 +656,26 @@ const localSig = (local) => sigHash(canonicalDoc({ v: 1, tasks: local.tasks, pro
 // sans ce verrou, deux synchros simultanées pouvaient créer deux fichiers Drive ou s'écraser mutuellement.
 // force = true : demande explicite (bouton « Synchroniser », réveil périodique), jamais ignorée comme doublon.
 // L'attente du verrou est bornée : un détenteur bloqué (requête pendue) ne doit pas figer la file pour
-// toujours. L'échec d'acquisition est un AbortError, classé « network » par syncErrCode().
+// toujours. L'abandon de l'ATTENTE (verrou jamais accordé) est distingué : c'est « busy » — un autre cycle
+// tourne encore — jamais un problème réseau.
 function doSync(force) {
   if (typeof navigator !== "undefined" && navigator.locks && typeof navigator.locks.request === "function") {
     const wait = timeoutSignal(LOCK_TIMEOUT_MS);
     const opts = wait ? { signal: wait } : undefined;
-    return opts ? navigator.locks.request("zen-todo-sync", opts, () => doSyncLocked(force))
-      : navigator.locks.request("zen-todo-sync", () => doSyncLocked(force));
+    let granted = false;
+    const run = async () => { granted = true; return doSyncLocked(force); };
+    const req = opts ? navigator.locks.request("zen-todo-sync", opts, run)
+      : navigator.locks.request("zen-todo-sync", run);
+    return req.catch((e) => {
+      // Une AbortError née d'un fetch pendant un cycle accordé ne passe jamais ici (le signal d'attente
+      // ne s'applique plus une fois le verrou donné) : seul l'abandon de la file d'attente est « busy ».
+      if (!granted && e && e.name === "AbortError" && opts && opts.signal && opts.signal.aborted) {
+        const err = new Error("busy");
+        err.busy = true;
+        throw err;
+      }
+      throw e;
+    });
   }
   return doSyncLocked(force);
 }
@@ -627,14 +688,14 @@ async function cachedFileId(email) {
     if (!email) return null;
     const { gFileId } = await api.storage.local.get({ gFileId: null });
     const c = gFileId;
-    return (c && typeof c.id === "string" && c.email === email) ? c.id : null;
+    return (c && typeof c.id === "string" && normEmail(c.email) === email) ? c.id : null;
   } catch (e) { return null; }
 }
 async function doSyncLocked(force) {
   if (!Sync.configured()) return "noauth";
   const acct = await Sync.account();
   if (!acct) return "noauth";
-  let email = typeof acct.email === "string" ? acct.email : "";
+  let email = normEmail(acct.email);   // normalisé : un compte mémorisé en casse mixte par une ancienne version reste reconnu
   // Anti-doublon : popup.js et background.js programment chacun un cycle 2,5 s après une modification,
   // soit deux cycles complets (4 GET, 2 lectures locales) pour une seule édition. Le second démarre juste
   // après le premier : ignoré, il ne coûte plus rien. Condition : son état local doit être IDENTIQUE à
@@ -662,7 +723,7 @@ async function doSyncLocked(force) {
     if (!email) {
       const who = await userinfo(tk);          // une seule tentative, avant tout accès au Drive
       if (!who.email) return await noteTransient(undefined, who.status);   // identité inconnue : on ne synchronise pas
-      email = who.email;
+      email = normEmail(who.email);
       await api.storage.local.set({ gAccount: { email, ts: Date.now() } });
     }
   }
@@ -701,7 +762,13 @@ async function doSyncLocked(force) {
   // filet de sécurité : copie de l'état local seulement si la fusion le modifie (sinon la sauvegarde serait écrasée
   // à chaque synchro, y compris juste après une suppression locale). Restaurable via Options → Données.
   // Écrite AVANT la relecture finale : elle ne touche que `backup` et ne peut donc jamais écraser une édition.
-  if (dataChanged(local, m)) await api.storage.local.set({ backup: { time: Date.now(), tasks: local.tasks, projects: local.projects } });
+  // La sauvegarde ne fait pas partie de la transaction : un échec (quota plein) n'interrompt pas la synchro,
+  // mais l'erreur devient visible au lieu de laisser un « ok » muet.
+  let backupQuota = false;
+  if (dataChanged(local, m)) {
+    try { await api.storage.local.set({ backup: { time: Date.now(), tasks: local.tasks, projects: local.projects } }); }
+    catch (e) { if (isQuotaErr(e)) { backupQuota = true; await record("err", "storage quota"); } }
+  }
   // Dernière relecture juste avant d'écrire. Le popup incrémente syncRev dans le MÊME storage.set que chacune de
   // ses écritures de données : une édition arrivée pendant le cycle fait bouger le compteur, même si sa valeur
   // relue coïncidait avec l'état précédent (collision d'horodatage). La relecture du compteur est explicite : ne
@@ -728,7 +795,8 @@ async function doSyncLocked(force) {
   const done = { lastSync: now, lastSyncSig: localSig(m), syncTransientFails: 0 };   // cycle réussi : compteur transitoire remis à zéro
   if (fileId && email && fileId !== cachedId) done.gFileId = { id: fileId, email };   // mémorise l'id sans second aller-retour
   await api.storage.local.set(done);
-  await record("ok");
+  // Quota détecté sur la sauvegarde : l'état affiché dit l'erreur (le cycle lui-même a abouti).
+  await record(backupQuota ? "err" : "ok", backupQuota ? "storage quota" : undefined);
   return "ok";
 }
 

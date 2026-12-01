@@ -453,12 +453,15 @@ export function register(suite) {
       assert.deepEqual(without, [], "requests without a signal");
     });
 
-    check("S3", "held lock: syncNow reports network instead of waiting forever", async () => {
+    check("S3", "held lock: syncNow reports busy (lock-acquisition abort), not a network failure", async () => {
       const w = W();
       await signedIn(w);
       await w.set("tasks", [task("a")]);
       w.locks.hold("zen-todo-sync");
-      assert.equal(await w.syncNow(), "network", "result");
+      // F7 : l'abandon de l'ATTENTE du verrou est « busy » (un autre cycle tourne encore),
+      // jamais « network » — hors ligne n'a rien à voir avec un verrou occupé.
+      assert.equal(await w.syncNow(), "busy", "result");
+      assert.equal(w.state().code, "busy", "state");
       assert.equal(w.drive.requests.length, 0, "no network call while waiting");
     });
 
