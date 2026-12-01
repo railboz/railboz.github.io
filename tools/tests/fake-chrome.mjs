@@ -73,6 +73,7 @@ function createStorageArea() {
 
 export function createFakeChrome() {
   const runtime = {
+    id: "zen-todo@test",
     onMessage: createEvent(),
     onInstalled: createEvent(),
     onStartup: createEvent(),
@@ -117,6 +118,44 @@ export function createFakeChrome() {
       async launchWebAuthFlow() { return "https://test.extensions.allizom.org/#access_token=fake"; },
       async getAuthToken() { return { token: "fake" }; },
       async removeCachedAuthToken() {},
+    },
+  };
+}
+
+// navigator.locks stand-in: one lock at a time. A request for a held lock only
+// settles when the holder releases it or its signal aborts (same observable
+// contract as the real Web Locks API, minus the browser). `held` is exposed so
+// tests can assert that a lock is acquired and released.
+export function createFakeLocks() {
+  const held = new Set();
+  const abortError = () => Object.assign(new Error("The operation was aborted due to timeout"), { name: "AbortError" });
+  return {
+    held,
+    hold(name) { held.add(name); },
+    release(name) { held.delete(name); },
+    request(name, optsOrCb, maybeCb) {
+      const opts = typeof optsOrCb === "function" ? {} : optsOrCb;
+      const cb = typeof optsOrCb === "function" ? optsOrCb : maybeCb;
+      return new Promise((resolve, reject) => {
+        let granted = false;
+        let settled = false;
+        const onAbort = () => {
+          if (granted || settled) return;   // once granted, the signal no longer applies
+          settled = true;
+          reject(abortError());
+        };
+        if (opts && opts.signal) {
+          if (opts.signal.aborted) return onAbort();
+          opts.signal.addEventListener("abort", onAbort);
+        }
+        if (held.has(name)) return;         // queued: only a release or an abort frees it
+        granted = true;
+        held.add(name);
+        Promise.resolve().then(() => cb()).then(
+          (v) => { held.delete(name); settled = true; resolve(v); },
+          (e) => { held.delete(name); settled = true; reject(e); },
+        );
+      });
     },
   };
 }

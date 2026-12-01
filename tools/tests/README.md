@@ -84,12 +84,24 @@ absolute paths).
   matching something, and the declared zip version equal to both packaged
   manifests. The 15-entry baseline is a constant, so a file added to a package is
   a visible diff.
-- `unit/*.test.mjs` - real `util.js`, `i18n.js` and `datepicker.js` are loaded
-  in a `vm` sandbox with `fake-chrome.mjs` (in-memory `storage.local/sync`,
-  no-op runtime messaging) and a fixed `Date`. Covers validation/sanitisation,
+- `unit/*.test.mjs` - real `util.js`, `i18n.js`, `datepicker.js`, `sync.js`
+  and `background.js` are loaded in a `vm` sandbox with `fake-chrome.mjs`
+  (in-memory `storage.local/sync/session`, no-op runtime messaging, a
+  `navigator.locks` stub) and a fixed `Date`. Covers validation/sanitisation,
   reminder time, stable ids, i18n interpolation + English fallback +
-  `textContent`-only rendering, and date/time parsing per locale.
-- `unit/fake-chrome.test.mjs` - self-tests of the test double.
+  `textContent`-only rendering, date/time parsing per locale, and the whole
+  sync cycle (`unit/sync.test.mjs`, both variants): merge/tombstones,
+  split-brain repair on a corrupt Drive document, token refusal (401 purges
+  `gToken`, 403 `insufficientPermissions` → hard reauth), bounded fetch and
+  lock (hung socket, held lock), no merge truncation beyond the ingestion cap,
+  popup-edit-during-write, escalation to `reauth` only on a verified 401/403
+  (never on status 0/5xx/offline), honest sign-out, anti-duplicate cycles,
+  `parseList` cap semantics and a `background.js` boot smoke test - all
+  against an in-memory fake Drive/Google (no network, no real timers beyond
+  the accelerated `AbortSignal.timeout`). `ZEN_SYNC_OVERRIDE=<dir>` swaps
+  `sync.js` for a negative control against an older revision.
+- `unit/fake-chrome.test.mjs` - self-tests of the test double (storage,
+  messaging, locks).
 
 The extension files are never modified by this harness: checks only read them.
 
@@ -117,8 +129,10 @@ The extension files are never modified by this harness: checks only read them.
   they need a real DOM. What is pinned is the *static contract* (ids, ARIA wiring,
   parent/child, the add-form id set) in `markup.mjs`, not what the code renders;
   only the pure parse/format helpers are executed.
-- Runtime OAuth token lifecycle and `runtime.onMessage` validation beyond the
-  static patterns above: these need integration tests with a browser.
+- The real Google OAuth round-trip (consent screen, redirect URL handling in an
+  actual browser) and `runtime.onMessage` dispatch: the in-memory sync tests
+  cover the token lifecycle and the escalation logic against a fake Google,
+  but the actual browser flow needs integration tests with a browser.
 - Performance budgets: no timing assertions here (flaky by nature); this
   harness only guards correctness/security invariants.
 - `vm` comment stripping does not tokenise regex literals; a regex containing
