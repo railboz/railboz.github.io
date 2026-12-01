@@ -268,7 +268,7 @@ Sync.account = async () => {
   return (gAccount && typeof gAccount === "object") ? gAccount : null;
 };
 
-// { email, status } ; status = 0 quand la requête n'a pas abouti (réseau).
+// { email, status } ; status = 0 quand la requête n'a pas abouti (réseau, délai dépassé).
 async function userinfo(token) {
   try {
     const r = await bfetch(SYNC_API + "/oauth2/v3/userinfo", { headers: { Authorization: "Bearer " + token } });
@@ -321,14 +321,19 @@ Sync.signInFlow = async () => {
   }
 };
 
-/* Déconnexion : révoque le jeton côté Google et oublie le compte. Les données locales et du Drive sont conservées. */
+/* Déconnexion : révoque le jeton côté Google et oublie le compte. Les données locales et du Drive sont conservées.
+   Révocation distante impossible (hors ligne, jeton inconnu de Google) : le nettoyage local reste
+   inconditionnel et l'appelant reçoit « signout-partial » pour pouvoir dire à l'utilisateur de révoquer
+   aussi l'accès sur myaccount.google.com. */
 Sync.signOut = async () => {
   const { gToken } = await api.storage.local.get({ gToken: null });
+  let revoked = true;
   if (gToken && typeof gToken.token === "string") {
-    try { await fetch("https://oauth2.googleapis.com/revoke?token=" + encodeURIComponent(gToken.token), { method: "POST" }); } catch (e) {}
+    try { const r = await bfetch("https://oauth2.googleapis.com/revoke?token=" + encodeURIComponent(gToken.token), { method: "POST" }); revoked = !!(r && r.ok); }
+    catch (e) { revoked = false; }
   }
   await api.storage.local.remove(["gToken", "gAccount", "lastSync", "lastSyncSig", "lastAttempt", "syncState", "syncTransientFails", "gFileId"]);
-  return "ok";
+  return revoked ? "ok" : "signout-partial";
 };
 
 /* ---------- appel API Google avec relance une fois si le jeton a expiré ---------- */
@@ -497,7 +502,10 @@ function newerSet(a, b) {
   return JSON.stringify(b) >= JSON.stringify(a) ? b : a;
 }
 // Garde l'ordre local ; les éléments arrivés d'un autre appareil sont placés en tête.
-function mergeItems(localList, remoteList, tombs, cap) {
+// Pas de troncature ici : le résultat de la fusion est écrit en local ET renvoyé au Drive. Tronquer
+// après l'union supprimait silencieusement des éléments (ni pierre tombale ni erreur) dès que le
+// total dépassait la borne. Les bornes ne s'appliquent qu'à l'INGESTION (parseList sur chaque liste).
+function mergeItems(localList, remoteList, tombs) {
   const lm = newestMap(localList), rm = newestMap(remoteList);
   // Un élément ne disparaît que si une SUPPRESSION (pierre tombale) PLUS RÉCENTE que sa dernière
   // modification existe. Les données d'avant la synchro (sans updatedAt) sont donc toujours gardées
@@ -513,7 +521,7 @@ function mergeItems(localList, remoteList, tombs, cap) {
   for (const [id, b] of rm) {
     if (!lm.has(id) && alive(b, id)) fresh.push(b);
   }
-  return [...fresh, ...kept].slice(0, cap);
+  return [...fresh, ...kept];
 }
 function mergeDocs(local, remote) {
   const del = mergeDel(local.del, remote ? normDel(remote.del) : { t: {}, p: {} });
@@ -521,12 +529,28 @@ function mergeDocs(local, remote) {
   const rProjects = parseList(remote && remote.projects, sanitizeProject, "p", 500);
   const rSet = remote ? normSet(remote.set) : null;
   return {
-    tasks: mergeItems(local.tasks, rTasks, del.t, 5000),
-    projects: mergeItems(local.projects, rProjects, del.p, 500),
+    tasks: mergeItems(local.tasks, rTasks, del.t),
+    projects: mergeItems(local.projects, rProjects, del.p),
     del,
     set: newerSet(local.set, rSet)   // réglages : le bloc le plus récent gagne, départage stable à égalité
   };
 }
+
+/* ---------- écriture locale du résultat de fusion ---------- */
+// Clés dont la fusion change réellement la valeur par rapport à l'état lu. N'écrire QUE celles-là
+// évite d'écraser une édition faite dans le popup sur une autre clé pendant le cycle (le fuseau
+// d'écriture était sinon global : une simple tombale ou un réglage réécrivait toute la liste).
+const SET_KEYS = ["lang", "badge", "sound", "sortBy", "defaultPriority", "filter", "theme"];
+function writePlan(base, merged) {
+  const p = {};
+  if (JSON.stringify(merged.tasks) !== JSON.stringify(base.tasks)) p.tasks = merged.tasks;
+  if (JSON.stringify(merged.projects) !== JSON.stringify(base.projects)) p.projects = merged.projects;
+  if (JSON.stringify(merged.del) !== JSON.stringify(base.del)) p.del = merged.del;
+  if (merged.set.ts !== base.set.ts) p.setTs = merged.set.ts;
+  for (const k of SET_KEYS) if (merged.set[k] !== base.set[k]) p[k] = merged.set[k];
+  return p;
+}
+const dataChanged = (base, merged) => JSON.stringify(merged.tasks) !== JSON.stringify(base.tasks) || JSON.stringify(merged.projects) !== JSON.stringify(base.projects);
 
 /* ---------- synchro complète : lecture distante → fusion → écriture locale → envoi ---------- */
 // Code d'erreur affiché à l'utilisateur. « noauth » = le jeton n'a pas pu être renouvelé (session Google expirée) ;
@@ -617,7 +641,13 @@ async function doSyncLocked(force) {
   if (!force) {
     const { lastSync: done, lastSyncSig: sig } = await api.storage.local.get({ lastSync: 0, lastSyncSig: "" });
     if (Number(done) && Date.now() - Number(done) < DUP_WINDOW && typeof sig === "string" && sig) {
-      if (localSig(await buildLocal()) === sig) return "ok";
+      if (localSig(await buildLocal()) === sig) {
+        // Cycle ignoré : aucun appel réseau, mais l'état affiché doit dire « ok » (sinon une ancienne
+        // erreur restait à l'écran indéfiniment) et le compteur d'échecs transitoires repart de zéro.
+        await api.storage.local.set({ syncTransientFails: 0 });
+        await record("ok");
+        return "ok";
+      }
     }
   }
   await api.storage.local.set({ lastAttempt: Date.now() });   // toute tentative, réussie ou non (backoff de Sync.auto)
@@ -665,18 +695,16 @@ async function doSyncLocked(force) {
   // L'état local est lu APRÈS l'attente réseau : une modification faite pendant la lecture distante n'est plus écrasée.
   let local = await buildLocal();
   let m = mergeDocs(local, remote);
-  const again = await buildLocal();   // dernière vérification juste avant d'écrire
+  // Dernière relecture juste avant d'écrire : une édition arrivée entre-temps est refusionnée.
+  const again = await buildLocal();
   if (JSON.stringify(again) !== JSON.stringify(local)) { local = again; m = mergeDocs(local, remote); }
-  const dataChanged = JSON.stringify(m.tasks) !== JSON.stringify(local.tasks) || JSON.stringify(m.projects) !== JSON.stringify(local.projects);
-  const metaChanged = JSON.stringify(m.del) !== JSON.stringify(local.del) || JSON.stringify(m.set) !== JSON.stringify(local.set);
   // filet de sécurité : copie de l'état local seulement si la fusion le modifie (sinon la sauvegarde serait écrasée
   // à chaque synchro, y compris juste après une suppression locale). Restaurable via Options → Données.
-  if (dataChanged) await api.storage.local.set({ backup: { time: Date.now(), tasks: local.tasks, projects: local.projects } });
-  if (dataChanged || metaChanged) {
-    await api.storage.local.set({ tasks: m.tasks, projects: m.projects, del: m.del, setTs: m.set.ts,
-      lang: m.set.lang, badge: m.set.badge, sound: m.set.sound, sortBy: m.set.sortBy,
-      defaultPriority: m.set.defaultPriority, filter: m.set.filter, theme: m.set.theme });
-  }
+  if (dataChanged(local, m)) await api.storage.local.set({ backup: { time: Date.now(), tasks: local.tasks, projects: local.projects } });
+  // Seules les clés que la fusion modifie sont écrites : une édition du popup sur une autre clé
+  // (nouvelle tâche pendant l'envoi d'un réglage, par exemple) survit au cycle au lieu d'être écrasée.
+  const patch = writePlan(local, m);
+  if (Object.keys(patch).length) await api.storage.local.set(patch);
   const doc = buildDoc(m);
   const out = JSON.stringify(doc);
   // n'écrit sur le Drive que si le contenu (hors horodatage d'écriture et hors ordre des listes) a réellement changé
