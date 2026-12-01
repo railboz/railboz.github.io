@@ -35,8 +35,8 @@
   </header>
 
   <nav id="tabs" class="tabs" role="tablist">
-    <button type="button" class="tab" role="tab" data-tab="tasks" aria-selected="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg><span data-i18n="tabTasks"></span></button>
-    <button type="button" class="tab" role="tab" data-tab="projects" aria-selected="false"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span data-i18n="tabProjects"></span></button>
+    <button type="button" class="tab" role="tab" data-tab="tasks" aria-selected="true" aria-controls="main-view" tabindex="0"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg><span data-i18n="tabTasks"></span></button>
+    <button type="button" class="tab" role="tab" data-tab="projects" aria-selected="false" aria-controls="projects-view" tabindex="-1"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span data-i18n="tabProjects"></span></button>
   </nav>
 
   <div id="main-view" class="view">
@@ -58,7 +58,7 @@
         </div>
         <textarea id="new-note" class="note-input" rows="2" maxlength="500" data-i18n-placeholder="notePlaceholder"></textarea>
         <div class="row" id="add-row">
-          <select id="new-priority"></select>
+          <select id="new-priority" data-i18n-title="newPriorityLabel"></select>
           <button type="submit" class="add-btn" id="add-btn"><span class="plus">+</span><span data-i18n="add"></span></button>
         </div>
       </form>
@@ -80,7 +80,7 @@
     </div>
 
     <footer>
-      <button id="clear" class="clear-btn">
+      <button id="clear" class="clear-btn" type="button">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
         <span data-i18n="clearCompleted"></span>
       </button>
@@ -141,7 +141,7 @@
 
     <section class="card">
       <div class="set-head"><span class="set-ico"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></svg></span><div><h2 data-i18n="sortTitle"></h2><p class="muted" data-i18n="sortDesc"></p></div></div>
-      <select id="sort-select-settings" class="sort-select-full"></select>
+      <select id="sort-select-settings" class="sort-select-full" data-i18n-title="sortTitle"></select>
     </section>
 
     <section class="card" id="shortcuts-card">
@@ -200,8 +200,8 @@
     <section class="card">
       <div class="set-head"><span class="set-ico"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg></span><div><h2 data-i18n="optData"></h2></div></div>
       <p class="muted" data-i18n="privacyNote"></p>
-      <button id="wipe" class="danger" data-i18n="optDeleteAll"></button>
-      <button id="restore-backup" class="dp-link" hidden></button>
+      <button id="wipe" class="danger" data-i18n="optDeleteAll" type="button"></button>
+      <button id="restore-backup" class="dp-link" hidden type="button"></button>
       <div id="msg" class="msg" role="status"></div>
     </section>
 
