@@ -17,6 +17,8 @@ const SYNC_SORTS = ["manual", "date", "priority", "created"];
 const DEBUG = false;                    // diagnostics console (Sync.debug / Sync.probe) : coupés dans les paquets publiés
 const DUP_WINDOW = 2000;                // cycle lancé moins de 2 s après un cycle réussi = doublon ignoré
 const RETRY_BACKOFF = 60000;            // après un échec, pas de nouvelle tentative automatique pendant 60 s
+const FETCH_TIMEOUT_MS = 30000;         // toute requête de fond est bornée : une socket pendue gelait la synchro à vie
+const LOCK_TIMEOUT_MS = 45000;          // attente maximale du verrou inter-contextes (un détenteur bloqué ne fige pas la file)
 
 const Sync = {};
 const syncChain = { busy: Promise.resolve(), timer: null };   // file d'attente : une synchro à la fois
@@ -179,19 +181,38 @@ async function authFlow(prompt) {
 /* ---------- états d'authentification ----------
    « reauth » (DUR) : session réellement expirée, ou un AUTRE compte que celui enregistré. L'interface
      parle de « session expirée », les synchros automatiques s'arrêtent et la reconnexion est manuelle.
-   « reauth-transient » : identité ou session invérifiable POUR L'INSTANT (réseau, userinfo muet, Google
+   « reauth-transient » : identité ou session invérifiable POUR L'INSTANT (userinfo muet, Google
      injoignable). Rien n'est poussé ni téléchargé, aucun jeton n'est mémorisé, mais la synchro n'est
      PAS gelée : nouvelle tentative au cycle suivant (backoff de 60 s de Sync.auto). Après
-     TRANSIENT_MAX échecs consécutifs, escalade vers « reauth » pour que l'interface ne reste pas
-     muette indéfiniment (une révocation côté Google ne se distingue pas d'une panne réseau). */
+     TRANSIENT_MAX refus VÉRIFIÉS consécutifs, escalade vers « reauth » pour que l'interface ne reste
+     pas muette indéfiniment. Un refus vérifié = Google répond 401/403 sur un jeton qu'il a émis :
+     c'est la seule réponse qui prouve que la session est morte. Tout échec non vérifiable (hors
+     ligne, DNS, portail captif, 5xx, délai dépassé) reste « network » et n'est JAMAIS compté :
+     escalader là-dessus gelait la synchro automatique alors qu'une simple panne réseau suffisait. */
 const TRANSIENT_CODE = "reauth-transient";
 const TRANSIENT_MAX = 3;
 
-// Échec transitoire : compté, puis escaladé en « reauth » au seuil. Hors ligne ce n'est pas une
-// question d'identité mais de réseau : on n'incrémente pas (sinon 3 ouvertures hors ligne
-// afficheraient « session expirée ») et on laisse l'état « network ».
-async function noteTransient(detail) {
+// Requête de fond bornée. Sans borne, une socket pendue laissait doSyncLocked() en attente pour
+// toujours : le verrou inter-contextes n'était jamais relâché et TOUS les cycles suivants (popup
+// et gsyncTick) faisaient la queue jusqu'au redémarrage du navigateur.
+function timeoutSignal(ms) {
+  try {
+    return (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") ? AbortSignal.timeout(ms) : undefined;
+  } catch (e) { return undefined; }
+}
+function withTimeout(opts) {
+  const o = opts || {};
+  if (o.signal) return o;
+  const signal = timeoutSignal(FETCH_TIMEOUT_MS);
+  return signal ? { ...o, signal } : o;
+}
+
+// Échec transitoire : seul un refus vérifié (status 401/403 renvoyé par userinfo) est compté, puis
+// escaladé en « reauth » au seuil. Hors ligne ou réponse non concluante (status 0, délai, 5xx) :
+// état « network », compteur inchangé, aucune escalade.
+async function noteTransient(detail, status) {
   if (typeof navigator !== "undefined" && navigator.onLine === false) { await record("network", detail); return "network"; }
+  if (status !== 401 && status !== 403) { await record("network", detail); return "network"; }
   const { syncTransientFails } = await api.storage.local.get({ syncTransientFails: 0 });
   const n = (Number(syncTransientFails) || 0) + 1;
   await api.storage.local.set({ syncTransientFails: n });
@@ -199,24 +220,29 @@ async function noteTransient(detail) {
   await record(code, detail);
   return code;
 }
-/* Code à renvoyer quand aucun jeton vérifié n'est disponible : l'état exact (dur ou transitoire) a
-   déjà été consigné par getToken/noteTransient, on ne le remplace pas par un « reauth » générique
-   (une panne réseau ne doit pas être annoncée comme une session expirée). */
+/* Code à renvoyer quand aucun jeton vérifié n'est disponible : l'état exact (dur, transitoire ou
+   réseau) a déjà été consigné par getToken/noteTransient, on ne le remplace pas par un « reauth »
+   générique (une panne réseau ne doit pas être annoncée comme une session expirée). */
 async function authCode() {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return "network";
   const { syncState } = await api.storage.local.get({ syncState: null });
-  return (syncState && syncState.code === "reauth") ? "reauth" : TRANSIENT_CODE;
+  const code = syncState && syncState.code;
+  return (code === "reauth" || code === "network" || code === TRANSIENT_CODE) ? code : TRANSIENT_CODE;
 }
 
 async function getToken(force) {
   const { gToken } = await api.storage.local.get({ gToken: null });
   if (!force && gToken && typeof gToken.token === "string" && Number(gToken.expiresAt) - 60000 > Date.now()) return gToken.token;
+  const stale = (gToken && typeof gToken.token === "string") ? gToken.token : "";
   const res = await authFlow("none");   // jeton expiré : renégociation silencieuse, sans fenêtre
   if (!res) {
-    // Aucune fenêtre n'a été ouverte : ce n'est pas une session expirée mais une renégociation
-    // impossible maintenant (réseau, ou jeton révoqué/refusé). Hors ligne, noteTransient() laisse
-    // l'état « network » ; en ligne, l'escalade finira par demander une reconnexion.
-    await noteTransient();
+    // Renégociation impossible. Pour distinguer une vraie session morte d'une panne réseau, on
+    // demande à Google son avis sur l'ancien jeton : seul un 401/403 (réponse VÉRIFIÉE) compte
+    // comme « session expirée » et peut escalader ; sinon l'état reste « network ». Le jeton est
+    // gardé : c'est lui qui permet de reposer la question au cycle suivant (un jeton mort ne
+    // donne accès à rien, et gfetch l'oublie dès qu'un appel Drive le refuse).
+    const seen = stale ? await userinfo(stale) : { email: "", status: 0 };
+    await noteTransient(undefined, seen.status);
     return null;
   }
   // Renégociation silencieuse (prompt=none) : Google répond avec le compte par défaut du navigateur, qui
@@ -224,14 +250,15 @@ async function getToken(force) {
   // Mémoriser un tel jeton écrirait les tâches dans le appDataFolder d'un AUTRE compte : on vérifie donc
   // l'identité du porteur avant de garder quoi que ce soit.
   const expected = await accountHint();
-  const who = await fetchEmail(res.token);
-  if (expected && who && who !== expected) { await record("reauth"); return null; }   // autre compte : DUR, rien n'est mémorisé
+  const who = await userinfo(res.token);
+  if (expected && who.email && who.email !== expected) { await record("reauth"); return null; }   // autre compte : DUR, rien n'est mémorisé
   // Identité invérifiable : transitoire. On ne mémorise pas le jeton (invariant : jamais de jeton
-  // rattaché à un compte non vérifié) et on réessaiera au cycle suivant.
-  if (!who) { await noteTransient(); return null; }
+  // rattaché à un compte non vérifié) et on réessaiera au cycle suivant. Un 401/403 est un refus
+  // vérifié (compté) ; un status 0 ou 5xx est une panne réseau (jamais comptée).
+  if (!who.email) { await noteTransient(undefined, who.status); return null; }
   // Compte enregistré inconnu (échec de userinfo à la connexion) mais identité résolue : on répare
   // l'e-mail au lieu de refuser indéfiniment.
-  if (!expected) await api.storage.local.set({ gAccount: { email: who, ts: Date.now() } });
+  if (!expected) await api.storage.local.set({ gAccount: { email: who.email, ts: Date.now() } });
   await api.storage.local.set({ gToken: res, syncTransientFails: 0 });
   return res.token;
 }
@@ -242,10 +269,10 @@ Sync.account = async () => {
   return (gAccount && typeof gAccount === "object") ? gAccount : null;
 };
 
-// { email, status } ; status = 0 quand la requête n'a pas abouti (réseau).
+// { email, status } ; status = 0 quand la requête n'a pas abouti (réseau, délai dépassé).
 async function userinfo(token) {
   try {
-    const r = await fetch(SYNC_API + "/oauth2/v3/userinfo", { headers: { Authorization: "Bearer " + token } });
+    const r = await fetch(SYNC_API + "/oauth2/v3/userinfo", withTimeout({ headers: { Authorization: "Bearer " + token } }));
     if (!r.ok) return { email: "", status: Number(r.status) || 0 };
     const j = await r.json().catch(() => null);
     return { email: j && typeof j.email === "string" ? cleanText(j.email, 80) : "", status: Number(r.status) || 0 };
@@ -295,14 +322,19 @@ Sync.signInFlow = async () => {
   }
 };
 
-/* Déconnexion : révoque le jeton côté Google et oublie le compte. Les données locales et du Drive sont conservées. */
+/* Déconnexion : révoque le jeton côté Google et oublie le compte. Les données locales et du Drive sont conservées.
+   Révocation distante impossible (hors ligne, jeton inconnu de Google) : le nettoyage local reste
+   inconditionnel et l'appelant reçoit « signout-partial » pour pouvoir dire à l'utilisateur de révoquer
+   aussi l'accès sur myaccount.google.com. */
 Sync.signOut = async () => {
   const { gToken } = await api.storage.local.get({ gToken: null });
+  let revoked = true;
   if (gToken && typeof gToken.token === "string") {
-    try { await fetch("https://oauth2.googleapis.com/revoke?token=" + encodeURIComponent(gToken.token), { method: "POST" }); } catch (e) {}
+    try { const r = await fetch("https://oauth2.googleapis.com/revoke?token=" + encodeURIComponent(gToken.token), withTimeout({ method: "POST" })); revoked = !!(r && r.ok); }
+    catch (e) { revoked = false; }
   }
   await api.storage.local.remove(["gToken", "gAccount", "lastSync", "lastSyncSig", "lastAttempt", "syncState", "syncTransientFails", "gFileId"]);
-  return "ok";
+  return revoked ? "ok" : "signout-partial";
 };
 
 /* ---------- appel API Google avec relance une fois si le jeton a expiré ---------- */
@@ -313,25 +345,38 @@ async function record(code, detail) {   // rend le résultat visible dans l'inte
 }
 // Message d'erreur renvoyé par Google (ex. « Google Drive API has not been used in project… »).
 // Sans lui, l'interface ne peut afficher qu'un « Échec de la synchronisation » générique.
-async function apiErrorDetail(r) {
+function detailOf(txt) {
   try {
-    const txt = await r.text();
-    try {
-      const j = JSON.parse(txt);
-      const e = j && j.error;
-      const msg = (e && (e.message || e.status)) || (j && j.error_description) || txt;
-      return cleanText(String(msg), 300);
-    } catch (e) { return cleanText(txt, 300); }
-  } catch (e) { return ""; }
+    const j = JSON.parse(txt);
+    const e = j && j.error;
+    const msg = (e && (e.message || e.status)) || (j && j.error_description) || txt;
+    return cleanText(String(msg), 300);
+  } catch (e) { return cleanText(txt, 300); }
+}
+async function apiErrorDetail(r) {
+  try { return detailOf(await r.text()); } catch (e) { return ""; }
 }
 async function gfetch(url, opts = {}) {
   const tk = await getToken(false);
   if (!tk) throw new Error("noauth");
-  let r = await fetch(url, { ...opts, cache: "no-store", headers: { ...(opts.headers || {}), Authorization: "Bearer " + tk } });
-  if (r.status === 401) {
+  const call = (token) => fetch(url, withTimeout({ ...opts, cache: "no-store", headers: { ...(opts.headers || {}), Authorization: "Bearer " + token } }));
+  let r = await call(tk);
+  if (r.status === 401 || r.status === 403) {
+    // 403 : seul un refus de portée (reason=insufficientPermissions) est un problème de jeton ; les
+    // autres 403 (quota, fichier interdit) restent des erreurs ordinaires traitées plus bas.
+    // La raison n'est pas dans `error.message` : il faut inspecter le corps brut.
+    let txt = "";
+    if (r.status === 403) { try { txt = await r.text(); } catch (e) { txt = ""; } }
+    const scope = r.status === 403 && /insufficientPermissions/i.test(txt);
+    const detail = txt ? detailOf(txt) : "";
+    if (r.status === 403 && !scope) { const err = new Error("http:403"); if (detail) err.detail = detail; throw err; }
+    // Jeton refusé ou portées retirées : on l'oublie AVANT de renégocier, sinon chaque cycle
+    // repayait une requête vouée à l'échec avec le même jeton mort (escalade en ~45 min).
+    await api.storage.local.remove("gToken");
+    if (scope) { await record("reauth", detail); throw new Error("noauth"); }   // reconnexion manuelle obligatoire
     const tk2 = await getToken(true);
     if (!tk2) throw new Error("noauth");
-    r = await fetch(url, { ...opts, cache: "no-store", headers: { ...(opts.headers || {}), Authorization: "Bearer " + tk2 } });
+    r = await call(tk2);
   }
   if (!r.ok) {
     const detail = await apiErrorDetail(r);
@@ -341,7 +386,13 @@ async function gfetch(url, opts = {}) {
   }
   return r;
 }
-const isNetErr = (e) => /NetworkError|Failed to fetch|network/i.test(String((e && e.message) || e));
+// Délai dépassé ou requête annulée = réseau (jamais « reauth ») : AbortSignal.timeout rejette un
+// AbortError/DOMException sans « network » dans le message, il faut donc le nommer explicitement.
+const isNetErr = (e) => {
+  const name = String((e && e.name) || "");
+  if (name === "AbortError" || name === "TimeoutError") return true;
+  return /NetworkError|Failed to fetch|network|aborted|timed out/i.test(String((e && e.message) || e));
+};
 
 /* ---------- Drive : recherche, lecture, écriture (zone appDataFolder) ---------- */
 async function findFile() {
@@ -452,7 +503,10 @@ function newerSet(a, b) {
   return JSON.stringify(b) >= JSON.stringify(a) ? b : a;
 }
 // Garde l'ordre local ; les éléments arrivés d'un autre appareil sont placés en tête.
-function mergeItems(localList, remoteList, tombs, cap) {
+// Pas de troncature ici : le résultat de la fusion est écrit en local ET renvoyé au Drive. Tronquer
+// après l'union supprimait silencieusement des éléments (ni pierre tombale ni erreur) dès que le
+// total dépassait la borne. Les bornes ne s'appliquent qu'à l'INGESTION (parseList sur chaque liste).
+function mergeItems(localList, remoteList, tombs) {
   const lm = newestMap(localList), rm = newestMap(remoteList);
   // Un élément ne disparaît que si une SUPPRESSION (pierre tombale) PLUS RÉCENTE que sa dernière
   // modification existe. Les données d'avant la synchro (sans updatedAt) sont donc toujours gardées
@@ -468,7 +522,7 @@ function mergeItems(localList, remoteList, tombs, cap) {
   for (const [id, b] of rm) {
     if (!lm.has(id) && alive(b, id)) fresh.push(b);
   }
-  return [...fresh, ...kept].slice(0, cap);
+  return [...fresh, ...kept];
 }
 function mergeDocs(local, remote) {
   const del = mergeDel(local.del, remote ? normDel(remote.del) : { t: {}, p: {} });
@@ -476,12 +530,28 @@ function mergeDocs(local, remote) {
   const rProjects = parseList(remote && remote.projects, sanitizeProject, "p", 500);
   const rSet = remote ? normSet(remote.set) : null;
   return {
-    tasks: mergeItems(local.tasks, rTasks, del.t, 5000),
-    projects: mergeItems(local.projects, rProjects, del.p, 500),
+    tasks: mergeItems(local.tasks, rTasks, del.t),
+    projects: mergeItems(local.projects, rProjects, del.p),
     del,
     set: newerSet(local.set, rSet)   // réglages : le bloc le plus récent gagne, départage stable à égalité
   };
 }
+
+/* ---------- écriture locale du résultat de fusion ---------- */
+// Clés dont la fusion change réellement la valeur par rapport à l'état lu. N'écrire QUE celles-là
+// évite d'écraser une édition faite dans le popup sur une autre clé pendant le cycle (le fuseau
+// d'écriture était sinon global : une simple tombale ou un réglage réécrivait toute la liste).
+const SET_KEYS = ["lang", "badge", "sound", "sortBy", "defaultPriority", "filter", "theme"];
+function writePlan(base, merged) {
+  const p = {};
+  if (JSON.stringify(merged.tasks) !== JSON.stringify(base.tasks)) p.tasks = merged.tasks;
+  if (JSON.stringify(merged.projects) !== JSON.stringify(base.projects)) p.projects = merged.projects;
+  if (JSON.stringify(merged.del) !== JSON.stringify(base.del)) p.del = merged.del;
+  if (merged.set.ts !== base.set.ts) p.setTs = merged.set.ts;
+  for (const k of SET_KEYS) if (merged.set[k] !== base.set[k]) p[k] = merged.set[k];
+  return p;
+}
+const dataChanged = (base, merged) => JSON.stringify(merged.tasks) !== JSON.stringify(base.tasks) || JSON.stringify(merged.projects) !== JSON.stringify(base.projects);
 
 /* ---------- synchro complète : lecture distante → fusion → écriture locale → envoi ---------- */
 // Code d'erreur affiché à l'utilisateur. « noauth » = le jeton n'a pas pu être renouvelé (session Google expirée) ;
@@ -536,9 +606,15 @@ const localSig = (local) => sigHash(canonicalDoc({ v: 1, tasks: local.tasks, pro
 // Un seul cycle à la fois, même entre le popup et l'arrière-plan (deux contextes JS distincts de la même origine) :
 // sans ce verrou, deux synchros simultanées pouvaient créer deux fichiers Drive ou s'écraser mutuellement.
 // force = true : demande explicite (bouton « Synchroniser », réveil périodique), jamais ignorée comme doublon.
+// L'attente du verrou est bornée : un détenteur bloqué (requête pendue) ne doit pas figer la file pour
+// toujours. L'échec d'acquisition est un AbortError, classé « network » par syncErrCode().
 function doSync(force) {
-  if (typeof navigator !== "undefined" && navigator.locks && typeof navigator.locks.request === "function")
-    return navigator.locks.request("zen-todo-sync", () => doSyncLocked(force));
+  if (typeof navigator !== "undefined" && navigator.locks && typeof navigator.locks.request === "function") {
+    const wait = timeoutSignal(LOCK_TIMEOUT_MS);
+    const opts = wait ? { signal: wait } : undefined;
+    return opts ? navigator.locks.request("zen-todo-sync", opts, () => doSyncLocked(force))
+      : navigator.locks.request("zen-todo-sync", () => doSyncLocked(force));
+  }
   return doSyncLocked(force);
 }
 /* Identifiant du fichier Drive mémorisé dans storage.local, lié à l'adresse du compte : la recherche
@@ -566,7 +642,13 @@ async function doSyncLocked(force) {
   if (!force) {
     const { lastSync: done, lastSyncSig: sig } = await api.storage.local.get({ lastSync: 0, lastSyncSig: "" });
     if (Number(done) && Date.now() - Number(done) < DUP_WINDOW && typeof sig === "string" && sig) {
-      if (localSig(await buildLocal()) === sig) return "ok";
+      if (localSig(await buildLocal()) === sig) {
+        // Cycle ignoré : aucun appel réseau, mais l'état affiché doit dire « ok » (sinon une ancienne
+        // erreur restait à l'écran indéfiniment) et le compteur d'échecs transitoires repart de zéro.
+        await api.storage.local.set({ syncTransientFails: 0 });
+        await record("ok");
+        return "ok";
+      }
     }
   }
   await api.storage.local.set({ lastAttempt: Date.now() });   // toute tentative, réussie ou non (backoff de Sync.auto)
@@ -577,14 +659,14 @@ async function doSyncLocked(force) {
     if (!tk) return await authCode();          // transitoire ou dur : déjà consigné, aucun appel Drive
     email = await accountHint();               // getToken a pu réparer l'e-mail pendant la renégociation
     if (!email) {
-      const who = await fetchEmail(tk);        // une seule tentative, avant tout accès au Drive
-      if (!who) return await noteTransient();  // identité toujours inconnue : on ne synchronise pas
-      email = who;
+      const who = await userinfo(tk);          // une seule tentative, avant tout accès au Drive
+      if (!who.email) return await noteTransient(undefined, who.status);   // identité inconnue : on ne synchronise pas
+      email = who.email;
       await api.storage.local.set({ gAccount: { email, ts: Date.now() } });
     }
   }
   let fileId = await cachedFileId(email), remote = null;
-  const cachedId = fileId;
+  let cachedId = fileId;
   try {
     if (fileId) {
       try { remote = await readFile(fileId); }
@@ -598,25 +680,32 @@ async function doSyncLocked(force) {
       fileId = await findFile();
       if (fileId) remote = await readFile(fileId);
     }
-    // fichier vide/illisible : on repart sur un NOUVEAU fichier plutôt que d'échouer à chaque cycle
-    if (remote && remote.__corrupt === true) { fileId = null; remote = null; }
+    // Fichier vide/illisible : on GARDE l'identifiant et on repart d'un document vide en mémoire.
+    // L'écarter faisait prendre la branche « création » : deux appareils créaient alors chacun leur
+    // zen-todo.json, mémorisaient chacun leur id et ne se voyaient plus jamais (le Drive restait
+    // incomplet pour toujours, chaque cycle affichant « ok »). Le PATCH qui suit réécrit le fichier
+    // corrompu avec le document fusionné : auto-réparation, pour tous les appareils.
+    if (remote && remote.__corrupt === true) {
+      remote = null;
+      // L'identifiant venait du cache : on l'oublie, pour qu'un cycle qui échouerait avant l'envoi
+      // refasse une recherche au lieu de faire confiance à un id dont le contenu était illisible.
+      if (cachedId && fileId === cachedId) { await api.storage.local.remove("gFileId"); cachedId = null; }
+    }
   } catch (e) { const c = await errCode(e); await record(c, e && e.detail); return c; }
   if (remote !== null && (typeof remote !== "object" || Array.isArray(remote))) { await record("err"); return "err"; }   // cloud illisible : on ne l'écrase pas
   // L'état local est lu APRÈS l'attente réseau : une modification faite pendant la lecture distante n'est plus écrasée.
   let local = await buildLocal();
   let m = mergeDocs(local, remote);
-  const again = await buildLocal();   // dernière vérification juste avant d'écrire
+  // Dernière relecture juste avant d'écrire : une édition arrivée entre-temps est refusionnée.
+  const again = await buildLocal();
   if (JSON.stringify(again) !== JSON.stringify(local)) { local = again; m = mergeDocs(local, remote); }
-  const dataChanged = JSON.stringify(m.tasks) !== JSON.stringify(local.tasks) || JSON.stringify(m.projects) !== JSON.stringify(local.projects);
-  const metaChanged = JSON.stringify(m.del) !== JSON.stringify(local.del) || JSON.stringify(m.set) !== JSON.stringify(local.set);
   // filet de sécurité : copie de l'état local seulement si la fusion le modifie (sinon la sauvegarde serait écrasée
   // à chaque synchro, y compris juste après une suppression locale). Restaurable via Options → Données.
-  if (dataChanged) await api.storage.local.set({ backup: { time: Date.now(), tasks: local.tasks, projects: local.projects } });
-  if (dataChanged || metaChanged) {
-    await api.storage.local.set({ tasks: m.tasks, projects: m.projects, del: m.del, setTs: m.set.ts,
-      lang: m.set.lang, badge: m.set.badge, sound: m.set.sound, sortBy: m.set.sortBy,
-      defaultPriority: m.set.defaultPriority, filter: m.set.filter, theme: m.set.theme });
-  }
+  if (dataChanged(local, m)) await api.storage.local.set({ backup: { time: Date.now(), tasks: local.tasks, projects: local.projects } });
+  // Seules les clés que la fusion modifie sont écrites : une édition du popup sur une autre clé
+  // (nouvelle tâche pendant l'envoi d'un réglage, par exemple) survit au cycle au lieu d'être écrasée.
+  const patch = writePlan(local, m);
+  if (Object.keys(patch).length) await api.storage.local.set(patch);
   const doc = buildDoc(m);
   const out = JSON.stringify(doc);
   // n'écrit sur le Drive que si le contenu (hors horodatage d'écriture et hors ordre des listes) a réellement changé
@@ -710,20 +799,16 @@ Sync.probe = async () => {
     const meta = { name: "zen-todo-probe.json", parents: ["appDataFolder"] };
     const body = "--" + b + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + JSON.stringify(meta) +
       "\r\n--" + b + "\r\nContent-Type: application/json\r\n\r\n" + JSON.stringify({ probe: Date.now() }) + "\r\n--" + b + "--";
-    const cr = await fetch(SYNC_API + "/upload/drive/v3/files?uploadType=multipart&fields=id",
-      { method: "POST", cache: "no-store", headers: { Authorization: "Bearer " + tk, "Content-Type": "multipart/related; boundary=" + b }, body });
+    const cr = await fetch(SYNC_API + "/upload/drive/v3/files?uploadType=multipart&fields=id", withTimeout({ method: "POST", cache: "no-store", headers: { Authorization: "Bearer " + tk, "Content-Type": "multipart/related; boundary=" + b }, body }));
     out.create = cr.ok ? "ok" : "http:" + cr.status;
     if (!cr.ok) { out.detail = await cr.text().then(t => t.slice(0, 300)).catch(() => ""); console.log("[Zen Todo][probe]", out); return out; }
     const id = (await cr.json()).id;
-    const pr = await fetch(SYNC_API + "/upload/drive/v3/files/" + encodeURIComponent(id) + "?uploadType=media",
-      { method: "PATCH", cache: "no-store", headers: { Authorization: "Bearer " + tk, "Content-Type": "application/json" }, body: JSON.stringify({ probe: 2 }) });
+    const pr = await fetch(SYNC_API + "/upload/drive/v3/files/" + encodeURIComponent(id) + "?uploadType=media", withTimeout({ method: "PATCH", cache: "no-store", headers: { Authorization: "Bearer " + tk, "Content-Type": "application/json" }, body: JSON.stringify({ probe: 2 }) }));
     out.update = pr.ok ? "ok" : "http:" + pr.status;
     if (!pr.ok) out.detail = await pr.text().then(t => t.slice(0, 300)).catch(() => "");
-    const gr = await fetch(SYNC_API + "/drive/v3/files/" + encodeURIComponent(id) + "?alt=media",
-      { cache: "no-store", headers: { Authorization: "Bearer " + tk } });
+    const gr = await fetch(SYNC_API + "/drive/v3/files/" + encodeURIComponent(id) + "?alt=media", withTimeout({ cache: "no-store", headers: { Authorization: "Bearer " + tk } }));
     out.readBack = gr.ok ? (await gr.text()) : "http:" + gr.status;
-    const dr = await fetch(SYNC_API + "/drive/v3/files/" + encodeURIComponent(id),
-      { method: "DELETE", cache: "no-store", headers: { Authorization: "Bearer " + tk } });
+    const dr = await fetch(SYNC_API + "/drive/v3/files/" + encodeURIComponent(id), withTimeout({ method: "DELETE", cache: "no-store", headers: { Authorization: "Bearer " + tk } }));
     out.delete = (dr.ok || dr.status === 204) ? "ok" : "http:" + dr.status;
   } catch (e) { out.erreur = String((e && e.message) || e); }
   console.log("[Zen Todo][probe]", out);
