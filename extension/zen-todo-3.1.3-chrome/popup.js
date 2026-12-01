@@ -350,7 +350,7 @@ function render() {
     normal.forEach(([task, idx]) => list.appendChild(taskNode(task, idx, true)));
   }
   enterId = null; doneId = null;
-  if (currentTab === "projects") renderProjects(); else updateHeader();
+  if (currentTab === "projects") renderProjectsKeepInput(); else updateHeader();
   restoreFocus(focus);
   syncSheet();
 }
