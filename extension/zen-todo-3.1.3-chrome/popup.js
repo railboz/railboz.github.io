@@ -76,6 +76,7 @@ const $ = (id) => document.getElementById(id);
 const list = $("list");
 // Formulaire d'ajout : replié derrière le bouton + de l'en-tête (toujours en ligne sur Android).
 const addToggle = $("new-task-toggle"), addPanel = $("add-panel");
+if (IS_ANDROID) addPanel.hidden = false;   // Android : formulaire en ligne, jamais derrière le +
 // SEC-10 : les identifiants lus dans le stockage sont déjà contraints par safeId(), mais une
 // valeur n'est jamais concaténée brute dans un sélecteur CSS : on l'échappe (une donnée
 // inattendue ne peut pas viser un autre nœud que celui voulu).
