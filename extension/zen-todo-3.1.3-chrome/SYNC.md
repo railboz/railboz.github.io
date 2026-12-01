@@ -1,4 +1,8 @@
-# Synchronisation Google Drive — guide d'installation (v3.1.5)
+# Synchronisation Google Drive — guide d'installation
+
+> **Version** : celle de chaque `manifest.json` (identiques dans les deux dossiers). Les noms de dossier
+> `zen-todo-3.1.4-firefox` et `zen-todo-3.1.3-chrome` sont **historiques** et ne suivent plus le numéro de
+> version : les deux variantes partagent le même code, seuls les manifestes diffèrent.
 
 La synchronisation enregistre vos tâches et projets dans un fichier caché de **votre** Google Drive
 (zone `appDataFolder`, visible uniquement par Zen Todo). Aucun serveur tiers, aucune base de données :
@@ -46,17 +50,25 @@ puis tapez `browser.identity.getRedirectURL()` dans la console.
 > vous n'avez à l'enregistrer qu'une seule fois, elle vaut pour tous les utilisateurs.
 
 ## 3. Configurer l'extension
-1. Ouvrez `sync.js` et collez le Client ID dans la constante `GOOGLE_CLIENT_ID` (ligne 6).
+1. Ouvrez `sync.js` et collez le Client ID dans la constante `GOOGLE_CLIENT_ID` (en tête de `sync.js`,
+   juste après `SYNC_FILE`).
 2. Rechargez l'extension : `about:debugging` → Zen Todo → **Recharger**.
 3. Zen Todo → **Options → Compte Google → Se connecter avec Google**.
 
 ## Fonctionnement
 - Synchronisation ~2,5 s après chaque modification (même popup fermé), à l'ouverture du panneau,
   toutes les 15 min en arrière-plan, et via le bouton « Synchroniser ».
-- Une même modification déclenche deux planifications (popup + arrière-plan) : le second cycle, s'il démarre
-  moins de 2 s après un cycle réussi, est ignoré (aucun effet visible, deux fois moins d'appels réseau).
-- Le fichier Drive est retrouvé une seule fois : son identifiant est mémorisé (lié au compte Google) et
-  revalidé automatiquement (nouvelle recherche si le fichier répond 404/403, cache effacé à la déconnexion).
+- Une même modification déclenche deux planifications (popup + arrière-plan). Un cycle n'est ignoré que si
+  **deux** conditions sont réunies : il démarre moins de 2 s après un cycle réussi **et** l'empreinte de
+  contenu de l'état local est identique à celle du dernier envoi. Un simple « succès récent » ne suffit pas :
+  une édition arrivée entre-temps n'est jamais prise pour un doublon.
+- Le fichier Drive est retrouvé une seule fois : son identifiant est mémorisé (lié à l'adresse du compte, donc
+  jamais réutilisé par un autre compte) et revalidé automatiquement (nouvelle recherche si le fichier répond
+  404/403, cache effacé à la déconnexion).
+- **Fichier illisible** (contenu vide, JSON invalide, mauvais type) : l'identifiant est conservé et le fichier
+  est réécrit (PATCH) avec le document fusionné — auto-réparation, pour tous les appareils. Il n'est jamais
+  contourné par la création d'un second fichier : deux appareils qui en créeraient chacun un ne se verraient
+  plus jamais et le Drive resterait incomplet.
 - Fusion par élément : chaque tâche/projet porte son horodatage, le plus récent gagne ;
   une suppression l'emporte si elle est plus récente que la dernière modification (pierres tombales gardées 90 jours).
 - Les réglages (langue, thème, tri, priorité par défaut…) sont synchronisés en bloc : le plus récent gagne.
@@ -64,8 +76,20 @@ puis tapez `browser.identity.getRedirectURL()` dans la console.
 - **Filet de sécurité** : l'état local est copié dans une sauvegarde avant un effacement total et chaque fois qu'une synchronisation
   modifie vos données locales (par ex. à la première connexion) ; Options → Données → « Restaurer la sauvegarde précédente »
   permet de revenir en arrière (confirmation en 2 clics).
-- **Session Google expirée** : si le jeton ne peut pas être renouvelé en silence, un message l'indique ; « Se déconnecter » puis « Se connecter avec Google » rétablit la synchronisation.
-- **Se déconnecter** n'efface rien : les données restent sur l'appareil et dans le Drive.
+- **Session et réseau** : l'état affiché distingue trois cas.
+  - `Réseau` : hors ligne, DNS, portail captif, 5xx ou délai dépassé (30 s par requête, y compris l'attente du
+    verrou de synchro, 45 s). Aucune session n'est déclarée expirée et rien n'est compté comme un refus ; la
+    synchro automatique réessaie (au moins 60 s entre deux tentatives après un échec).
+  - `reauth-transient` : Google a **répondu** un refus (401/403) sur un jeton qu'il a émis. La synchro n'est
+    pas gelée (nouvelle tentative au cycle suivant) ; après **3 refus vérifiés consécutifs**, l'état passe à
+    `reauth`.
+  - `reauth` (session expirée) : les synchros automatiques (ouverture du panneau, réveil de 15 min) s'arrêtent
+    jusqu'à une reconnexion manuelle — « Se connecter avec Google », ou le bouton « Synchroniser » qui propose
+    la connexion. Un jeton refusé est oublié avant la nouvelle tentative : plus de requête vouée à l'échec à
+    chaque cycle.
+- **Se déconnecter** n'efface rien : les données restent sur l'appareil et dans le Drive. Le nettoyage local
+  est toujours fait, même si la révocation distante échoue (hors ligne) ; dans ce cas `Sync.signOut()` renvoie
+  `signout-partial` et l'accès peut être révoqué sur https://myaccount.google.com/permissions.
   Pour tout supprimer du Drive : effacez les tâches (bouton « Supprimer toutes les tâches ») puis synchronisez.
 - Pour révoquer l'accès : https://myaccount.google.com/permissions
 - Outils de diagnostic (console de l'arrière-plan via about:debugging → Inspecter) :
@@ -90,7 +114,7 @@ puis tapez `browser.identity.getRedirectURL()` dans la console.
 ## Firefox Android (téléphone / tablette)
 - L'extension fonctionne sur Firefox Android (manifeste : `gecko_android`) ; la connexion Google y passe
   par un **onglet** au lieu de la fenêtre popup de `identity.launchWebAuthFlow`, absente de cette plateforme
-  (API « desktop only » côté Mozilla). L'onglet est **forcé au premier plan** (v3.1.7) : Android le créait
+  (API « desktop only » côté Mozilla). L'onglet est **forcé au premier plan** : Android le créait
   parfois en arrière-plan, donnant l'impression que le bouton ne faisait rien.
   L'URL de retour est identique, aucune configuration Google supplémentaire.
 - Différence d'usage : la renégociation silencieuse du jeton est impossible. Quand la session expire (~1 h),
@@ -102,7 +126,7 @@ puis tapez `browser.identity.getRedirectURL()` dans la console.
   connexion sur Firefox Android, où l'API identity n'est pas disponible. »
 - Chrome/Opera mobile : sans objet — ces navigateurs ne supportent pas les extensions.
 
-## Site web officiel + validation branding Google (v3.1.6)
+## Site web officiel + validation branding Google
 - Dossier ..\site-web\ : index.html (accueil FR/EN), privacy.html (confidentialite FR/EN),
   logo-512/256/120.png (lune + coche, generes par make-logo.ps1), README.md (procedure complete).
 - Raison : la validation branding Google exige une page d'accueil publique sur un domaine verifiable
