@@ -62,7 +62,8 @@ const STRINGS = {
     syncPrivacy: "Les données synchronisées ne vont que dans votre Google Drive (zone cachée réservée à Zen Todo) et sur cet appareil.",
     restoreBackup: "Restaurer la sauvegarde précédente", restoreDone: "Sauvegarde restaurée.",
     syncSignInErr: "Échec de la connexion Google (compte ou configuration refusés).",
-    syncOpening: "Ouverture de la page Google…", addNote: "Ajouter une note", detailsToggle: "Détails", newTaskToggle: "Nouvelle tâche"
+    syncOpening: "Ouverture de la page Google…", addNote: "Ajouter une note", detailsToggle: "Détails", newTaskToggle: "Nouvelle tâche",
+    newPriorityLabel: "Priorité", reminderLabel: "Rappel", syncBusy: "Synchronisation déjà en cours…"
   },
   en: {
     tasksCount: "{n} task(s) · {d} done",
@@ -125,7 +126,8 @@ const STRINGS = {
     syncPrivacy: "Synced data goes only to your Google Drive (hidden area reserved for Zen Todo) and this device.",
     restoreBackup: "Restore the previous backup", restoreDone: "Backup restored.",
     syncSignInErr: "Google sign-in failed (account or configuration refused).",
-    syncOpening: "Opening the Google page…", addNote: "Add a note", detailsToggle: "Details", newTaskToggle: "New task"
+    syncOpening: "Opening the Google page…", addNote: "Add a note", detailsToggle: "Details", newTaskToggle: "New task",
+    newPriorityLabel: "Priority", reminderLabel: "Reminder", syncBusy: "A sync is already in progress…"
   },
   es: {
     tasksCount: "{n} tarea(s) · {d} hecha(s)",
@@ -188,7 +190,8 @@ const STRINGS = {
     syncPrivacy: "Los datos sincronizados van solo a tu Google Drive (zona oculta reservada a Zen Todo) y a este dispositivo.",
     restoreBackup: "Restaurar la copia de seguridad anterior", restoreDone: "Copia de seguridad restaurada.",
     syncSignInErr: "Error al iniciar sesión con Google (cuenta o configuración rechazados).",
-    syncOpening: "Abriendo la página de Google…", addNote: "Añadir una nota", detailsToggle: "Detalles", newTaskToggle: "Nueva tarea"
+    syncOpening: "Abriendo la página de Google…", addNote: "Añadir una nota", detailsToggle: "Detalles", newTaskToggle: "Nueva tarea",
+    newPriorityLabel: "Prioridad", reminderLabel: "Recordatorio", syncBusy: "Ya hay una sincronización en curso…"
   },
   de: {
     tasksCount: "{n} Aufgabe(n) · {d} erledigt",
@@ -251,7 +254,8 @@ const STRINGS = {
     syncPrivacy: "Synchronisierte Daten gehen nur in deinen Google Drive (versteckter Bereich für Zen Todo) und auf dieses Gerät.",
     restoreBackup: "Vorheriges Backup wiederherstellen", restoreDone: "Backup wiederhergestellt.",
     syncSignInErr: "Google-Anmeldung fehlgeschlagen (Konto oder Konfiguration abgelehnt).",
-    syncOpening: "Google-Seite wird geöffnet…", addNote: "Notiz hinzufügen", detailsToggle: "Details", newTaskToggle: "Neue Aufgabe"
+    syncOpening: "Google-Seite wird geöffnet…", addNote: "Notiz hinzufügen", detailsToggle: "Details", newTaskToggle: "Neue Aufgabe",
+    newPriorityLabel: "Priorität", reminderLabel: "Erinnerung", syncBusy: "Es läuft bereits eine Synchronisierung…"
   }
 };
 

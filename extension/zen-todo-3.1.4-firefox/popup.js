@@ -234,15 +234,26 @@ function doRemove(ids) {
   const next = list.querySelector(".task .check") || (IS_ANDROID ? $("add-btn") : addToggle);
   if (next) { try { next.focus({ preventScroll: true }); } catch (e) { try { next.focus(); } catch (e2) {} } }
 }
+// Le toast est masqué alors que #toast-undo tenait le focus : le rendre à la tâche restaurée
+// (ou au premier élément de la liste, comme le fait doRemove).
+function focusRestoredTasks(ids) {
+  let n = null;
+  for (const id of ids) { n = list.querySelector('.task[data-id="' + cssEsc(id) + '"] .check'); if (n) break; }
+  if (!n) n = list.querySelector(".task .check") || (IS_ANDROID ? $("add-btn") : addToggle);
+  if (!n) return;
+  try { n.focus({ preventScroll: true }); } catch (e) { try { n.focus(); } catch (e2) {} }
+}
 $("toast-undo").addEventListener("click", () => {
-  if (undoFn) { const f = undoFn; hideToast(); f(); return; }
+  if (undoFn) { const f = undoFn; hideToast(); f(); focusRestoredTasks([]); return; }
   if (!lastDeleted) return;
   const now = Date.now();
+  const ids = lastDeleted.map(x => x.tk.id);
   lastDeleted.sort((a, b) => a.i - b.i).forEach(({ tk, i }) => {
     untombstone("t", tk.id); tk.updatedAt = now;   // restaurée plus récemment que sa suppression : elle gagne
     tasks.splice(Math.min(i, tasks.length), 0, tk);
   });
   hideToast(); persist(); render();
+  focusRestoredTasks(ids);
 });
 
 /* ---------- affichage ---------- */
@@ -275,9 +286,16 @@ function renderFilters() {
     const l = el("span"); l.textContent = t("filter_" + f);
     const n = el("b"); n.textContent = counts[f];
     b.append(l, n);
-    b.addEventListener("click", () => { filter = f; api.storage.local.set({ filter }); touchSettings(); render(); });
+    b.addEventListener("click", () => { filter = f; api.storage.local.set({ filter }); touchSettings(); render(); focusFilterChip(); });
     return b;
   }));
+}
+// La pastille active est reconstruite quand la clé de mémoïsation change : le bouton cliqué est
+// détaché et le focus retomberait sur le document. On le rend à la pastille active.
+function focusFilterChip() {
+  const n = document.querySelector('#filters .fchip[aria-pressed="true"]');
+  if (!n) return;
+  try { n.focus({ preventScroll: true }); } catch (e) { try { n.focus(); } catch (e2) {} }
 }
 
 /* ---------- robustesse : données incomplètes ou modifiées à la main ---------- */
@@ -553,6 +571,13 @@ function focusTaskCheck(id) {
   if (!n) return;
   try { n.focus({ preventScroll: true }); } catch (e) { try { n.focus(); } catch (e2) {} }
 }
+// Après un déplacement (flèches haut/bas), le rendu a remplacé la ligne : rendre le focus à la
+// flèche de la tâche déplacée qui reste utilisable (monter en priorité, sinon descendre).
+function focusTaskMini(id) {
+  const n = list.querySelector('.task[data-id="' + cssEsc(id) + '"] .mini:not(:disabled)');
+  if (!n) return;
+  try { n.focus({ preventScroll: true }); } catch (e) { try { n.focus(); } catch (e2) {} }
+}
 // Retour du focus sur le bouton « Modifier » après la fermeture d'une feuille ou d'une édition.
 function focusTaskEdit(id) {
   const n = list.querySelector('.task[data-id="' + cssEsc(id) + '"] .edit-btn') || (IS_ANDROID ? $("add-btn") : addToggle);
@@ -561,6 +586,18 @@ function focusTaskEdit(id) {
 }
 function focusProjectEdit(id) {
   const n = $("project-list").querySelector('.project[data-id="' + cssEsc(id) + '"] .p-edit-btn') || $("new-project");
+  if (!n) return;
+  try { n.focus({ preventScroll: true }); } catch (e) { try { n.focus(); } catch (e2) {} }
+}
+// Replier/déplier un projet reconstruit la liste : rendre le focus à son bouton de dépliage.
+function focusProjectToggle(id) {
+  const n = $("project-list").querySelector('.project[data-id="' + cssEsc(id) + '"] .p-toggle');
+  if (!n) return;
+  try { n.focus({ preventScroll: true }); } catch (e) { try { n.focus(); } catch (e2) {} }
+}
+// Le toggle d'une sous-tâche reconstruit la liste : rendre le focus à sa case à cocher.
+function focusSubCheck(pid, sid) {
+  const n = $("project-list").querySelector('.project[data-id="' + cssEsc(pid) + '"] .stask[data-sub-id="' + cssEsc(sid) + '"] .scheck');
   if (!n) return;
   try { n.focus({ preventScroll: true }); } catch (e) { try { n.focus(); } catch (e2) {} }
 }
@@ -604,6 +641,7 @@ function editNode(task) {
   const date = createDatePicker(task.due);
   const time = createTimePicker(task.time);
   const rem = el("select"); buildSelect(rem, REMINDS, "remind_"); rem.value = task.remind || "none";
+  rem.setAttribute("aria-label", t("reminderLabel"));   // sans libellé, le lecteur d'écran n'annoncerait rien
   const row2 = el("div", "row"); row2.append(date.root, time.root, rem);
 
   const save = el("button", "primary"); save.type = "submit"; save.textContent = t("save");
@@ -655,8 +693,10 @@ function neighborIndex(i, d) {
 function move(i, d) {
   const j = neighborIndex(i, d);
   if (j < 0) return;
+  const id = tasks[i].id;
   [tasks[i], tasks[j]] = [tasks[j], tasks[i]];
   persist(); render();
+  focusTaskMini(id);   // le bouton cliqué a été détaché par le rendu : focus sur la flèche encore active
 }
 
 /* ---------- formulaire d'ajout ---------- */
@@ -851,7 +891,11 @@ function projectNode(p) {
   tog.setAttribute("aria-expanded", String(!!p.open));
   // p.open est un état d'affichage : ne pas toucher updatedAt, sinon replier un projet ferait
   // gagner tout l'objet et écraserait une sous-tâche ajoutée sur un autre appareil.
-  const flip = () => { p.open = !p.open; persistProjects(); renderProjects(); };
+  const flip = () => {
+    const pid = p.id;
+    p.open = !p.open; persistProjects(); renderProjects();
+    focusProjectToggle(pid);   // la liste est reconstruite : rendre le focus au bouton de dépliage
+  };
   tog.addEventListener("click", flip);
   const name = el("button", "p-name"); name.type = "button"; name.textContent = p.name;
   name.addEventListener("click", flip);
@@ -956,10 +1000,19 @@ function subNode(p, s) {
   const check = el("button", "scheck", SVG.check);
   check.type = "button"; check.title = s.done ? t("markUndone") : t("markDone"); check.setAttribute("aria-label", check.title);
   check.addEventListener("click", () => {
-    s.done = !s.done;
-    p.updatedAt = Date.now();
-    if (s.done) { doneSub = s.id; playSound("done"); }
+    const pid = p.id, sid = s.id;
+    // La synchro peut avoir remplacé `projects` depuis la construction de la ligne : retrouver
+    // le projet et la sous-tâche par id, et ne rien faire s'ils ont disparu (le toggle sur des
+    // objets orphelins serait perdu à l'enregistrement suivant).
+    const cur = projects.find(x => x.id === pid);
+    if (!cur) return;
+    const sub = cur.subs.find(x => x.id === sid);
+    if (!sub) return;
+    sub.done = !sub.done;
+    cur.updatedAt = Date.now();
+    if (sub.done) { doneSub = sub.id; playSound("done"); }
     persistProjects(); renderProjects();
+    focusSubCheck(pid, sid);   // la liste est reconstruite : rendre le focus à la case cochée
   });
   const text = el("span", "s-text"); text.textContent = s.text;
   const edit = mini(SVG.edit, t("edit"), () => { editingSub = { pid: p.id, sid: s.id }; renderProjects(); });
@@ -985,6 +1038,7 @@ function projectEditNode(p) {
   const date = createDatePicker(p.due);
   const time = createTimePicker(p.time);
   const rem = el("select"); buildSelect(rem, REMINDS, "remind_"); rem.value = p.remind || "none";
+  rem.setAttribute("aria-label", t("reminderLabel"));   // sans libellé, le lecteur d'écran n'annoncerait rien
   const wrow = el("div", "row"); wrow.append(date.root, time.root, rem);
   const save = el("button", "primary"); save.type = "submit"; save.textContent = t("save");
   const cancel = el("button"); cancel.type = "button"; cancel.textContent = t("cancel");
@@ -1062,14 +1116,21 @@ function deleteProject(p, li) {
 }
 function deleteSub(p, s, li) {
   animateOut(li, () => {
-    const idx = p.subs.indexOf(s);
+    // La synchro peut avoir remplacé `projects` depuis la construction de la ligne : retrouver
+    // le projet et la sous-tâche par id, et abandonner s'ils ont disparu (sans toast trompeur).
+    const cur = projects.find(x => x.id === p.id);
+    if (!cur) return;
+    const sub = cur.subs.find(x => x.id === s.id);
+    if (!sub) return;
+    const idx = cur.subs.indexOf(sub);
     if (idx < 0) return;
-    p.subs.splice(idx, 1); p.updatedAt = Date.now();
-    focusSubFor = p.id;   // le champ « ajouter une sous-tâche » reprend le focus après le rendu
+    cur.subs.splice(idx, 1); cur.updatedAt = Date.now();
+    focusSubFor = cur.id;   // le champ « ajouter une sous-tâche » reprend le focus après le rendu
     persistProjects(); renderProjects();
     showToast(t("subDeleted"), () => {
-      if (!projects.includes(p)) return;
-      p.subs.splice(Math.min(idx, p.subs.length), 0, s); p.updatedAt = Date.now(); persistProjects(); renderProjects();
+      const pc = projects.find(x => x.id === cur.id);
+      if (!pc) return;
+      pc.subs.splice(Math.min(idx, pc.subs.length), 0, sub); pc.updatedAt = Date.now(); persistProjects(); renderProjects();
     });
   });
 }
@@ -1090,16 +1151,28 @@ function applyView() {
   $("projects-view").hidden = inSettings || currentTab !== "projects";
   $("settings-view").hidden = !inSettings;
   $("tabs").hidden = inSettings;
-  document.querySelectorAll(".tab").forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === currentTab)));
+  document.querySelectorAll(".tab").forEach(b => { b.setAttribute("aria-selected", String(b.dataset.tab === currentTab)); b.tabIndex = b.dataset.tab === currentTab ? 0 : -1; });
   if (inSettings || currentTab !== "tasks") closeAddPanel(false);   // le panneau ne survit pas à un changement de vue
   syncSheet();
 }
-document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => {
+function activateTab(b) {
   if (b.dataset.tab === currentTab) return;
   currentTab = b.dataset.tab; api.storage.local.set({ tab: currentTab }); applyView();
   if (currentTab === "projects") { renderProjects(); if (!focusActiveEdit()) $("new-project").focus(); }
   else { render(); if (!focusActiveEdit()) focusAddEntry(); }
-}));
+}
+document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => activateTab(b)));
+// APG : les flèches circulent entre les onglets (et déplacent la sélection) ; Tab n'entre
+// qu'une fois dans la liste (tabulation volante posée par applyView).
+$("tabs").addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  const tabs = [...document.querySelectorAll(".tab")];
+  const i = tabs.findIndex(b => b.dataset.tab === currentTab);
+  const next = tabs[i + (e.key === "ArrowRight" ? 1 : -1)];
+  if (!next) return;
+  e.preventDefault();
+  activateTab(next);
+});
 
 /* ---------- réglages ---------- */
 function showSettings(on) {
@@ -1190,16 +1263,29 @@ function renderPrioChips() {
   box.replaceChildren(...PRIOS.map(p => {
     const b = el("button", "chip chip-" + p); b.type = "button"; b.setAttribute("role", "radio");
     b.setAttribute("aria-pressed", String(p === defaultPriority)); b.setAttribute("aria-checked", String(p === defaultPriority));
+    // Tabulation volante (APG radio) : seul le choix actif est tabulable, les flèches font
+    // circuler le focus ET la sélection entre les trois pastilles.
+    b.tabIndex = p === defaultPriority ? 0 : -1;
     b.appendChild(el("i")); const l = el("span"); l.textContent = t(p); b.appendChild(l);
-    b.addEventListener("click", () => {
-      defaultPriority = p;
-      api.storage.local.set({ defaultPriority });
-      touchSettings();
-      $("new-priority").value = defaultPriority;
-      renderPrioChips();
+    b.addEventListener("click", () => setDefaultPriority(p));
+    b.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      const next = PRIOS[PRIOS.indexOf(p) + (e.key === "ArrowRight" ? 1 : -1)];
+      if (next) setDefaultPriority(next);
     });
     return b;
   }));
+}
+function setDefaultPriority(p) {
+  defaultPriority = p;
+  api.storage.local.set({ defaultPriority });
+  touchSettings();
+  $("new-priority").value = defaultPriority;
+  renderPrioChips();
+  // La pastille cliquée est reconstruite (la clé de mémoïsation change) : rendre le focus au choix actif.
+  const n = $("prio-chips").querySelector('.chip[aria-checked="true"]');
+  if (n) { try { n.focus({ preventScroll: true }); } catch (e) { try { n.focus(); } catch (e2) {} } }
 }
 let wipeArmed = false;
 function resetWipe() { wipeArmed = false; $("wipe").classList.remove("armed"); $("wipe").textContent = t("optDeleteAll"); }
@@ -1328,8 +1414,10 @@ $("sort-select-settings").addEventListener("change", () => {
 const _markDirty = Sync.markDirty.bind(Sync);
 Sync.markDirty = () => { _markDirty(); api.runtime.sendMessage({ type: "zt:dirty" }).catch(() => {}); };
 function syncMsg(txt, err) { const m = $("sync-msg"); m.textContent = txt || ""; m.classList.toggle("err", !!err); }
+// « busy » (une synchronisation est déjà en cours) n'est pas une erreur : message neutre,
+// pas de repli sur l'erreur réseau et pas de style rouge.
 function syncKey(code) {
-  return code === "ok" ? "syncOk" : code === "network" ? "syncNet" : code === "reauth" ? "syncReauth" : code === "signin" || code === "nosetup" ? "syncSignInErr" : "syncErr";
+  return code === "ok" ? "syncOk" : code === "network" ? "syncNet" : code === "reauth" ? "syncReauth" : code === "busy" ? "syncBusy" : code === "signin" || code === "nosetup" ? "syncSignInErr" : "syncErr";
 }
 function syncStateText(s) { return t(syncKey(s.code)) + (s.detail ? " — " + s.detail : ""); }
 let restoreArmed = false;
@@ -1355,7 +1443,8 @@ async function renderSyncUI(snapshot) {
     ind.hidden = !ok;
     if (ok) {
       // Une erreur reste visible jusqu'à la prochaine synchronisation réussie (record("ok")).
-      const bad = !!acct && syncState && syncState.code !== "ok";
+      // « busy » n'est pas une erreur : l'indicateur reste neutre.
+      const bad = !!acct && syncState && syncState.code !== "ok" && syncState.code !== "busy";
       ind.classList.toggle("off", !acct);
       ind.classList.toggle("on", !!acct && !bad);
       ind.classList.toggle("err", !!bad);
@@ -1368,8 +1457,8 @@ async function renderSyncUI(snapshot) {
   $("sync-email").textContent = acct.email || t("syncTitle");
   $("sync-last").textContent = lastSync ? t("syncLast", { t: new Date(lastSync).toLocaleString(locale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) }) : "";
   // Dernière erreur : afficher aussi le détail renvoyé par Google (API désactivée, portée refusée…)
-  // tant qu'une synchronisation n'a pas réussi.
-  if (syncState && syncState.code !== "ok") syncMsg(syncStateText(syncState), true);
+  // tant qu'une synchronisation n'a pas réussi. « busy » s'affiche sans le style d'erreur.
+  if (syncState && syncState.code !== "ok") syncMsg(syncStateText(syncState), syncState.code !== "busy");
 }
 /* Le bouton « restaurer » ne dépend que de l'existence de `backup`. Cette copie complète des tâches
    et des projets est lue ici (renderSyncUI n'est appelé qu'après la première peinture, et les
@@ -1398,7 +1487,7 @@ $("sync-now").addEventListener("click", async () => {
     syncMsg(t("syncOpening"));
     api.runtime.sendMessage({ type: "zt:signin" }).catch(() => {});
   } else {
-    syncMsg(t(syncKey(r)), r !== "ok");
+    syncMsg(t(syncKey(r)), r !== "ok" && r !== "busy");
   }
   renderSyncUI();
 });
@@ -1572,7 +1661,7 @@ api.storage.onChanged.addListener((ch) => {
   if (ch.syncState) {
     const s = ch.syncState.newValue;
     if (s && typeof s.code === "string" && Date.now() - (Number(s.time) || 0) < 120000) {
-      syncMsg(syncStateText(s), s.code !== "ok");
+      syncMsg(syncStateText(s), s.code !== "ok" && s.code !== "busy");
     }
     scheduleSyncUI();
   }

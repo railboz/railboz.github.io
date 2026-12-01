@@ -221,9 +221,19 @@ function createDatePicker(initialIso) {
     clearErr();
     if (open) draw();
   }
-  function setOpen(v) { open = v; pop.hidden = !v; if (v) { document.dispatchEvent(new CustomEvent("dp-open", { detail: root })); const b = value ? value.split("-") : null; const n = new Date();
-    vy = b ? +b[0] : n.getFullYear(); vm = b ? +b[1] - 1 : n.getMonth(); draw(); } }
+  function setOpen(v) {
+    open = v; pop.hidden = !v;
+    if (v) { document.dispatchEvent(new CustomEvent("dp-open", { detail: root })); const b = value ? value.split("-") : null; const n = new Date();
+      vy = b ? +b[0] : n.getFullYear(); vm = b ? +b[1] - 1 : n.getMonth(); draw(); }
+    else focusOpener();   // fermeture : le focus ne doit pas rester sur un bouton masqué
+  }
   function pick(iso) { value = iso; input.value = formatDateField(iso); masked = input.value; field.classList.remove("invalid"); input.removeAttribute("aria-invalid"); clearErr(); setOpen(false); }
+  // Panneau fermé, un focus laissé à l'intérieur (choix au clavier, Échap) retomberait sur le
+  // document : on le rend au bouton d'ouverture, qui reste visible.
+  function focusOpener() {
+    const a = document.activeElement;
+    if (a && pop.contains(a)) btn.focus();
+  }
 
   function shiftMonth(delta) {
     vm += delta;
@@ -324,8 +334,17 @@ function createTimePicker(initial) {
     clearErr();
     if (open) draw();
   }
-  function setOpen(v) { open = v; pop.hidden = !v; if (v) { document.dispatchEvent(new CustomEvent("dp-open", { detail: root })); draw(); } }
+  function setOpen(v) {
+    open = v; pop.hidden = !v;
+    if (v) { document.dispatchEvent(new CustomEvent("dp-open", { detail: root })); draw(); }
+    else focusOpener();   // fermeture : le focus ne doit pas rester sur un bouton masqué
+  }
   function setValue(h, m) { value = `${pad2(h)}:${pad2(m)}`; input.value = value; field.classList.remove("invalid"); input.removeAttribute("aria-invalid"); clearErr(); }
+  // Même règle que le calendrier : le choix des minutes ferme le panneau, le focus revient à l'ouvreur.
+  function focusOpener() {
+    const a = document.activeElement;
+    if (a && pop.contains(a)) btn.focus();
+  }
 
   function draw() {
     pop.replaceChildren();
@@ -334,7 +353,12 @@ function createTimePicker(initial) {
     const hg = mk("div", "tp-grid");
     for (let h = 0; h < 24; h++) {
       const b = mk("button", "dp-day" + (value && h === ch ? " sel" : "")); b.type = "button"; b.textContent = pad2(h);
-      b.onclick = () => { setValue(h, value ? cm : 0); draw(); };
+      b.onclick = () => {
+        setValue(h, value ? cm : 0); draw();
+        // draw() a reconstruit la grille : le bouton activé est détaché, on rend le focus à l'heure choisie.
+        const selBtn = pop.querySelector(".tp-grid .dp-day.sel");
+        if (selBtn) { try { selBtn.focus(); } catch (err) {} }
+      };
       hg.appendChild(b);
     }
     const ml = mk("div", "tp-title"); ml.textContent = t("minuteLabel");
@@ -391,7 +415,16 @@ function createRepeatPicker(initial) {
     btn.classList.toggle("on", on);
     if (open) draw();
   }
-  function setOpen(v) { open = v; pop.hidden = !v; if (v) { document.dispatchEvent(new CustomEvent("dp-open", { detail: root })); draw(); } }
+  function setOpen(v) {
+    open = v; pop.hidden = !v;
+    if (v) { document.dispatchEvent(new CustomEvent("dp-open", { detail: root })); draw(); }
+    else focusOpener();   // fermeture : le focus ne doit pas rester sur un bouton masqué
+  }
+  // Même règle : après un choix (clavier ou Échap), le focus revient au bouton d'ouverture.
+  function focusOpener() {
+    const a = document.activeElement;
+    if (a && pop.contains(a)) btn.focus();
+  }
   function draw() {
     pop.replaceChildren();
     RP_VALUES.forEach(v => {
