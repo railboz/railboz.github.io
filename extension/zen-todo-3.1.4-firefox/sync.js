@@ -460,12 +460,13 @@ function normSet(s) {
   };
 }
 async function buildLocal() {
-  const s = await api.storage.local.get({ tasks: [], projects: [], del: null, setTs: 0, lang: null, badge: true, sound: true, sortBy: "manual", defaultPriority: "medium", filter: "all", theme: "dark" });
+  const s = await api.storage.local.get({ tasks: [], projects: [], del: null, setTs: 0, lang: null, badge: true, sound: true, sortBy: "manual", defaultPriority: "medium", filter: "all", theme: "dark", syncRev: 0 });
   return {
     tasks: parseList(s.tasks, sanitizeTask, "x", 5000),
     projects: parseList(s.projects, sanitizeProject, "p", 500),
     del: normDel(s.del),
-    set: normSet({ lang: s.lang, badge: s.badge, sound: s.sound, sortBy: s.sortBy, defaultPriority: s.defaultPriority, filter: s.filter, theme: s.theme, ts: Number(s.setTs) || 0 })
+    set: normSet({ lang: s.lang, badge: s.badge, sound: s.sound, sortBy: s.sortBy, defaultPriority: s.defaultPriority, filter: s.filter, theme: s.theme, ts: Number(s.setTs) || 0 }),
+    rev: Number(s.syncRev) || 0   // compteur de révision du popup, lu dans le même instantané que les données ; absent = 0 (migration)
   };
 }
 function buildDoc(m) { return { v: 1, time: Date.now(), tasks: m.tasks, projects: m.projects, del: m.del, set: m.set }; }
@@ -694,16 +695,24 @@ async function doSyncLocked(force) {
   } catch (e) { const c = await errCode(e); await record(c, e && e.detail); return c; }
   if (remote !== null && (typeof remote !== "object" || Array.isArray(remote))) { await record("err"); return "err"; }   // cloud illisible : on ne l'écrase pas
   // L'état local est lu APRÈS l'attente réseau : une modification faite pendant la lecture distante n'est plus écrasée.
+  // `local.rev` (syncRev) est lu dans le MÊME instantané : c'est la valeur de référence du cycle.
   let local = await buildLocal();
   let m = mergeDocs(local, remote);
-  // Dernière relecture juste avant d'écrire : une édition arrivée entre-temps est refusionnée.
-  const again = await buildLocal();
-  if (JSON.stringify(again) !== JSON.stringify(local)) { local = again; m = mergeDocs(local, remote); }
   // filet de sécurité : copie de l'état local seulement si la fusion le modifie (sinon la sauvegarde serait écrasée
   // à chaque synchro, y compris juste après une suppression locale). Restaurable via Options → Données.
+  // Écrite AVANT la relecture finale : elle ne touche que `backup` et ne peut donc jamais écraser une édition.
   if (dataChanged(local, m)) await api.storage.local.set({ backup: { time: Date.now(), tasks: local.tasks, projects: local.projects } });
+  // Dernière relecture juste avant d'écrire. Le popup incrémente syncRev dans le MÊME storage.set que chacune de
+  // ses écritures de données : une édition arrivée pendant le cycle fait bouger le compteur, même si sa valeur
+  // relue coïncidait avec l'état précédent (collision d'horodatage). La relecture du compteur est explicite : ne
+  // pas s'appuyer sur la seule comparaison JSON (`rev` n'est pas une donnée de fusion). Une seule refusion, jamais plus.
+  const again = await buildLocal();
+  if (JSON.stringify(again) !== JSON.stringify(local) || Number(again.rev || 0) !== Number(local.rev || 0)) {
+    local = again; m = mergeDocs(local, remote);
+  }
   // Seules les clés que la fusion modifie sont écrites : une édition du popup sur une autre clé
   // (nouvelle tâche pendant l'envoi d'un réglage, par exemple) survit au cycle au lieu d'être écrasée.
+  // syncRev n'est jamais écrit ici : il appartient au popup.
   const patch = writePlan(local, m);
   if (Object.keys(patch).length) await api.storage.local.set(patch);
   const doc = buildDoc(m);

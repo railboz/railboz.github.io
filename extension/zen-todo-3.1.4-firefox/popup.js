@@ -15,6 +15,7 @@ let undoFn = null;
 let filter = "all";
 let syncDel = { t: {}, p: {} };   // pierres tombales de suppression (synchronisation)
 let setTs = 0;                    // horodatage des réglages synchronisés
+let syncRev = 0;                  // compteur de révision : incrémenté à chaque écriture de données (voir withRev)
 const FILTERS = ["all", "todo", "done", "today"];
 const SORTS = SYNC_SORTS;   // source unique : sync.js (whitelist utilisée pour la synchronisation des réglages)
 const isSidebar = document.documentElement.classList.contains("is-sidebar");
@@ -125,7 +126,7 @@ function persist() {
   pendingTasks = null;   // l'état en mémoire fait foi dès qu'on l'enregistre
   for (const x of tasks) { x.text = cleanText(x.text, 200); if (typeof x.note === "string") x.note = cleanText(x.note, 500); }
   Sync.markDirty();
-  api.storage.local.set({ tasks }).then(() => {
+  withRev({ tasks }).then(() => {
     const s = $("saved");
     s.classList.add("show");
     clearTimeout(savedTimer);
@@ -133,10 +134,22 @@ function persist() {
   });
 }
 
+/* ---------- révision des données ----------
+   Chaque écriture qui change tasks/projects/del incrémente syncRev DANS le même storage.set :
+   données et compteur ne peuvent pas être observés séparément. sync.js relit ce compteur juste
+   avant d'écrire sa fusion : une édition arrivée pendant le cycle est détectée et refusionnée
+   au lieu d'être écrasée. Le miroir mémoire part de la lecture de démarrage et suit
+   storage.onChanged (écritures de l'arrière-plan comprises) : l'incrément est synchrone,
+   aucune fenêtre lecture-puis-écriture dans ce contexte. */
+function withRev(patch) {
+  syncRev += 1;
+  return api.storage.local.set({ ...patch, syncRev });
+}
+
 /* ---------- synchronisation : réglages touchés, suppressions mémorisées ---------- */
 function touchSettings() { setTs = Date.now(); api.storage.local.set({ setTs }); Sync.markDirty(); }
-function tombstone(kind, id) { if (!safeId(id)) return; syncDel[kind][id] = Date.now(); api.storage.local.set({ del: syncDel }); }
-function untombstone(kind, id) { if (!safeId(id) || !syncDel[kind]) return; delete syncDel[kind][id]; api.storage.local.set({ del: syncDel }); }
+function tombstone(kind, id) { if (!safeId(id)) return; syncDel[kind][id] = Date.now(); withRev({ del: syncDel }); }
+function untombstone(kind, id) { if (!safeId(id) || !syncDel[kind]) return; delete syncDel[kind][id]; withRev({ del: syncDel }); }
 // SEC-09 : l'objet `del` lu dans le stockage passe par normDel() (sync.js) — validation stricte des
 // identifiants et purge des pierres tombales expirées — au lieu d'être recopié tel quel.
 // Garde `typeof` : hors navigateur (test), sync.js peut être absent.
@@ -778,7 +791,7 @@ function persistProjects() {
   pendingProjects = null;
   for (const p of projects) { p.name = cleanText(p.name, 80); for (const s of p.subs) s.text = cleanText(s.text, 200); }
   Sync.markDirty();
-  api.storage.local.set({ projects });
+  withRev({ projects });
 }
 function animateOut(li, fn) {
   if (li && !reduceMotion()) { li.classList.add("leaving"); setTimeout(fn, 190); } else fn();
@@ -1197,7 +1210,7 @@ $("wipe").addEventListener("click", () => {
   const now = Date.now();
   tasks.forEach(x => { if (safeId(x.id)) syncDel.t[x.id] = now; });   // tout marquer supprimé : l'effacement se propage
   projects.forEach(p => { if (safeId(p.id)) syncDel.p[p.id] = now; });
-  api.storage.local.set({ del: syncDel });
+  withRev({ del: syncDel });
   editingId = null; editingProject = null; editingSub = null;   // un effacement total ferme toute édition
   subDrafts.clear();
   tasks = []; projects = [];   // les projets doivent aussi disparaître (et être supprimés de la synchro)
@@ -1366,7 +1379,15 @@ async function refreshRestore() {
   $("restore-backup").hidden = !(backup && Array.isArray(backup.tasks) && Array.isArray(backup.projects));
 }
 $("sync-signin").addEventListener("click", () => { syncMsg(t("syncOpening")); api.runtime.sendMessage({ type: "zt:signin" }).catch(() => {}); });
-$("sync-out").addEventListener("click", () => { syncMsg(""); api.runtime.sendMessage({ type: "zt:signout" }).catch(() => {}); });
+$("sync-out").addEventListener("click", () => {
+  syncMsg("");
+  api.runtime.sendMessage({ type: "zt:signout" })
+    .then((res) => {
+      // Révocation Google impossible : le nettoyage local est fait, mais l'accès reste valide côté Google.
+      if (res && res.result === "signout-partial") syncMsg(t("signoutPartial"), true);
+    })
+    .catch(() => {});
+});
 $("sync-now").addEventListener("click", async () => {
   $("sync-now").disabled = true;
   let r = await Sync.syncNow();
@@ -1410,7 +1431,7 @@ $("restore-backup").addEventListener("click", async () => {
   projects = normProjects(backup.projects).map(p => ({ ...p, updatedAt: now }));
   tasks.forEach(x => { delete syncDel.t[x.id]; });
   projects.forEach(p => { delete syncDel.p[p.id]; });
-  api.storage.local.set({ del: syncDel });
+  withRev({ del: syncDel });
   editingId = null; editingProject = null; editingSub = null;   // une restauration ferme toute édition
   subDrafts.clear();
   persist(); persistProjects(); render();
@@ -1461,12 +1482,13 @@ function applyTextSize(v) {
   document.querySelectorAll(".textsize").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.size === size)));
 }
 
-api.storage.local.get({ tasks: [], lang: null, defaultPriority: "medium", badge: true, theme: "dark", sortBy: null, sort: null, sound: true, projects: [], tab: "tasks", filter: "all", del: { t: {}, p: {} }, setTs: 0, textSize: "normal", ...SYNC_READ_KEYS }).then((s) => {
+api.storage.local.get({ tasks: [], lang: null, defaultPriority: "medium", badge: true, theme: "dark", sortBy: null, sort: null, sound: true, projects: [], tab: "tasks", filter: "all", del: { t: {}, p: {} }, setTs: 0, textSize: "normal", syncRev: 0, ...SYNC_READ_KEYS }).then((s) => {
   tasks = normTasks(s.tasks); defaultPriority = PRIOS.includes(s.defaultPriority) ? s.defaultPriority : "medium";
   filter = FILTERS.includes(s.filter) ? s.filter : "all";
   projects = normProjects(s.projects);
   syncDel = readDel(s.del);
   setTs = Number(s.setTs) || 0;
+  syncRev = Number(s.syncRev) || 0;   // miroir du compteur de révision : repris à la valeur commise avant toute écriture
   currentTab = s.tab === "projects" ? "projects" : "tasks"; applyView();
   // « manual » est une valeur volontaire : ne pas retomber sur l'ancienne clé « sort » (héritage)
   sortBy = SORTS.includes(s.sortBy) ? s.sortBy : (SORTS.includes(s.sort) && s.sort !== "manual" ? s.sort : "manual");
@@ -1545,6 +1567,7 @@ api.storage.onChanged.addListener((ch) => {
   if (ch.filter) { filter = FILTERS.includes(ch.filter.newValue) ? ch.filter.newValue : "all"; scheduleRender(); }
   if (ch.badge) $("badge-toggle").checked = !!ch.badge.newValue;
   if (ch.del) syncDel = readDel(ch.del.newValue);
+  if (ch.syncRev) syncRev = Math.max(syncRev, Number(ch.syncRev.newValue) || 0);   // écriture d'un autre contexte : suivre le compteur
   if (ch.gAccount || ch.lastSync) scheduleSyncUI();
   if (ch.syncState) {
     const s = ch.syncState.newValue;
