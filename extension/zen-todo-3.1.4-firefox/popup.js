@@ -651,7 +651,10 @@ addDue.root.after(addRepeat.root);
    et le tri restent au-dessus, donc ils ne bougent pas quand le panneau s'ouvre ou se ferme.
    Le brouillon (note, date, répétition) survit à la fermeture : il n'est vidé qu'après un ajout. */
 function openAddPanel() {
-  if (IS_ANDROID || !addPanel.hidden) return;
+  // Le panneau n'a de sens que dans la vue « Tâches » : depuis Projets ou Options, le champ est
+  // masqué (#main-view[hidden]) donc focus() ne fait rien, et le formulaire resterait ouvert au
+  // retour. On ne touche pas non plus à aria-expanded, qui doit refléter ce qui est visible.
+  if (IS_ANDROID || inSettings || currentTab !== "tasks" || !addPanel.hidden) return;
   addPanel.hidden = false;
   addToggle.setAttribute("aria-expanded", "true");
   $("main-view").scrollTop = 0;
