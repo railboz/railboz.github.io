@@ -17,6 +17,8 @@ const SYNC_SORTS = ["manual", "date", "priority", "created"];
 const DEBUG = false;                    // diagnostics console (Sync.debug / Sync.probe) : coupés dans les paquets publiés
 const DUP_WINDOW = 2000;                // cycle lancé moins de 2 s après un cycle réussi = doublon ignoré
 const RETRY_BACKOFF = 60000;            // après un échec, pas de nouvelle tentative automatique pendant 60 s
+const FETCH_TIMEOUT_MS = 30000;         // toute requête de fond est bornée : une socket pendue gelait la synchro à vie
+const LOCK_TIMEOUT_MS = 45000;          // attente maximale du verrou inter-contextes (un détenteur bloqué ne fige pas la file)
 
 const Sync = {};
 const syncChain = { busy: Promise.resolve(), timer: null };   // file d'attente : une synchro à la fois
@@ -179,19 +181,37 @@ async function authFlow(prompt) {
 /* ---------- états d'authentification ----------
    « reauth » (DUR) : session réellement expirée, ou un AUTRE compte que celui enregistré. L'interface
      parle de « session expirée », les synchros automatiques s'arrêtent et la reconnexion est manuelle.
-   « reauth-transient » : identité ou session invérifiable POUR L'INSTANT (réseau, userinfo muet, Google
+   « reauth-transient » : identité ou session invérifiable POUR L'INSTANT (userinfo muet, Google
      injoignable). Rien n'est poussé ni téléchargé, aucun jeton n'est mémorisé, mais la synchro n'est
      PAS gelée : nouvelle tentative au cycle suivant (backoff de 60 s de Sync.auto). Après
-     TRANSIENT_MAX échecs consécutifs, escalade vers « reauth » pour que l'interface ne reste pas
-     muette indéfiniment (une révocation côté Google ne se distingue pas d'une panne réseau). */
+     TRANSIENT_MAX refus VÉRIFIÉS consécutifs, escalade vers « reauth » pour que l'interface ne reste
+     pas muette indéfiniment. Un refus vérifié = Google répond 401/403 sur un jeton qu'il a émis :
+     c'est la seule réponse qui prouve que la session est morte. Tout échec non vérifiable (hors
+     ligne, DNS, portail captif, 5xx, délai dépassé) reste « network » et n'est JAMAIS compté :
+     escalader là-dessus gelait la synchro automatique alors qu'une simple panne réseau suffisait. */
 const TRANSIENT_CODE = "reauth-transient";
 const TRANSIENT_MAX = 3;
 
-// Échec transitoire : compté, puis escaladé en « reauth » au seuil. Hors ligne ce n'est pas une
-// question d'identité mais de réseau : on n'incrémente pas (sinon 3 ouvertures hors ligne
-// afficheraient « session expirée ») et on laisse l'état « network ».
-async function noteTransient(detail) {
+// Requête de fond bornée. Sans borne, une socket pendue laissait doSyncLocked() en attente pour
+// toujours : le verrou inter-contextes n'était jamais relâché et TOUS les cycles suivants (popup
+// et gsyncTick) faisaient la queue jusqu'au redémarrage du navigateur.
+function timeoutSignal(ms) {
+  try {
+    return (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") ? AbortSignal.timeout(ms) : undefined;
+  } catch (e) { return undefined; }
+}
+function bfetch(url, opts) {
+  const o = opts || {};
+  const signal = o.signal || timeoutSignal(FETCH_TIMEOUT_MS);
+  return signal ? fetch(url, { ...o, signal }) : fetch(url, o);
+}
+
+// Échec transitoire : seul un refus vérifié (status 401/403 renvoyé par userinfo) est compté, puis
+// escaladé en « reauth » au seuil. Hors ligne ou réponse non concluante (status 0, délai, 5xx) :
+// état « network », compteur inchangé, aucune escalade.
+async function noteTransient(detail, status) {
   if (typeof navigator !== "undefined" && navigator.onLine === false) { await record("network", detail); return "network"; }
+  if (status !== 401 && status !== 403) { await record("network", detail); return "network"; }
   const { syncTransientFails } = await api.storage.local.get({ syncTransientFails: 0 });
   const n = (Number(syncTransientFails) || 0) + 1;
   await api.storage.local.set({ syncTransientFails: n });
@@ -199,24 +219,29 @@ async function noteTransient(detail) {
   await record(code, detail);
   return code;
 }
-/* Code à renvoyer quand aucun jeton vérifié n'est disponible : l'état exact (dur ou transitoire) a
-   déjà été consigné par getToken/noteTransient, on ne le remplace pas par un « reauth » générique
-   (une panne réseau ne doit pas être annoncée comme une session expirée). */
+/* Code à renvoyer quand aucun jeton vérifié n'est disponible : l'état exact (dur, transitoire ou
+   réseau) a déjà été consigné par getToken/noteTransient, on ne le remplace pas par un « reauth »
+   générique (une panne réseau ne doit pas être annoncée comme une session expirée). */
 async function authCode() {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return "network";
   const { syncState } = await api.storage.local.get({ syncState: null });
-  return (syncState && syncState.code === "reauth") ? "reauth" : TRANSIENT_CODE;
+  const code = syncState && syncState.code;
+  return (code === "reauth" || code === "network" || code === TRANSIENT_CODE) ? code : TRANSIENT_CODE;
 }
 
 async function getToken(force) {
   const { gToken } = await api.storage.local.get({ gToken: null });
   if (!force && gToken && typeof gToken.token === "string" && Number(gToken.expiresAt) - 60000 > Date.now()) return gToken.token;
+  const stale = (gToken && typeof gToken.token === "string") ? gToken.token : "";
   const res = await authFlow("none");   // jeton expiré : renégociation silencieuse, sans fenêtre
   if (!res) {
-    // Aucune fenêtre n'a été ouverte : ce n'est pas une session expirée mais une renégociation
-    // impossible maintenant (réseau, ou jeton révoqué/refusé). Hors ligne, noteTransient() laisse
-    // l'état « network » ; en ligne, l'escalade finira par demander une reconnexion.
-    await noteTransient();
+    // Renégociation impossible. Pour distinguer une vraie session morte d'une panne réseau, on
+    // demande à Google son avis sur l'ancien jeton : seul un 401/403 (réponse VÉRIFIÉE) compte
+    // comme « session expirée » et peut escalader ; sinon l'état reste « network ». Le jeton est
+    // gardé : c'est lui qui permet de reposer la question au cycle suivant (un jeton mort ne
+    // donne accès à rien, et gfetch l'oublie dès qu'un appel Drive le refuse).
+    const seen = stale ? await userinfo(stale) : { email: "", status: 0 };
+    await noteTransient(undefined, seen.status);
     return null;
   }
   // Renégociation silencieuse (prompt=none) : Google répond avec le compte par défaut du navigateur, qui
@@ -224,14 +249,15 @@ async function getToken(force) {
   // Mémoriser un tel jeton écrirait les tâches dans le appDataFolder d'un AUTRE compte : on vérifie donc
   // l'identité du porteur avant de garder quoi que ce soit.
   const expected = await accountHint();
-  const who = await fetchEmail(res.token);
-  if (expected && who && who !== expected) { await record("reauth"); return null; }   // autre compte : DUR, rien n'est mémorisé
+  const who = await userinfo(res.token);
+  if (expected && who.email && who.email !== expected) { await record("reauth"); return null; }   // autre compte : DUR, rien n'est mémorisé
   // Identité invérifiable : transitoire. On ne mémorise pas le jeton (invariant : jamais de jeton
-  // rattaché à un compte non vérifié) et on réessaiera au cycle suivant.
-  if (!who) { await noteTransient(); return null; }
+  // rattaché à un compte non vérifié) et on réessaiera au cycle suivant. Un 401/403 est un refus
+  // vérifié (compté) ; un status 0 ou 5xx est une panne réseau (jamais comptée).
+  if (!who.email) { await noteTransient(undefined, who.status); return null; }
   // Compte enregistré inconnu (échec de userinfo à la connexion) mais identité résolue : on répare
   // l'e-mail au lieu de refuser indéfiniment.
-  if (!expected) await api.storage.local.set({ gAccount: { email: who, ts: Date.now() } });
+  if (!expected) await api.storage.local.set({ gAccount: { email: who.email, ts: Date.now() } });
   await api.storage.local.set({ gToken: res, syncTransientFails: 0 });
   return res.token;
 }
@@ -245,7 +271,7 @@ Sync.account = async () => {
 // { email, status } ; status = 0 quand la requête n'a pas abouti (réseau).
 async function userinfo(token) {
   try {
-    const r = await fetch(SYNC_API + "/oauth2/v3/userinfo", { headers: { Authorization: "Bearer " + token } });
+    const r = await bfetch(SYNC_API + "/oauth2/v3/userinfo", { headers: { Authorization: "Bearer " + token } });
     if (!r.ok) return { email: "", status: Number(r.status) || 0 };
     const j = await r.json().catch(() => null);
     return { email: j && typeof j.email === "string" ? cleanText(j.email, 80) : "", status: Number(r.status) || 0 };
@@ -341,7 +367,13 @@ async function gfetch(url, opts = {}) {
   }
   return r;
 }
-const isNetErr = (e) => /NetworkError|Failed to fetch|network/i.test(String((e && e.message) || e));
+// Délai dépassé ou requête annulée = réseau (jamais « reauth ») : AbortSignal.timeout rejette un
+// AbortError/DOMException sans « network » dans le message, il faut donc le nommer explicitement.
+const isNetErr = (e) => {
+  const name = String((e && e.name) || "");
+  if (name === "AbortError" || name === "TimeoutError") return true;
+  return /NetworkError|Failed to fetch|network|aborted|timed out/i.test(String((e && e.message) || e));
+};
 
 /* ---------- Drive : recherche, lecture, écriture (zone appDataFolder) ---------- */
 async function findFile() {
@@ -536,9 +568,15 @@ const localSig = (local) => sigHash(canonicalDoc({ v: 1, tasks: local.tasks, pro
 // Un seul cycle à la fois, même entre le popup et l'arrière-plan (deux contextes JS distincts de la même origine) :
 // sans ce verrou, deux synchros simultanées pouvaient créer deux fichiers Drive ou s'écraser mutuellement.
 // force = true : demande explicite (bouton « Synchroniser », réveil périodique), jamais ignorée comme doublon.
+// L'attente du verrou est bornée : un détenteur bloqué (requête pendue) ne doit pas figer la file pour
+// toujours. L'échec d'acquisition est un AbortError, classé « network » par syncErrCode().
 function doSync(force) {
-  if (typeof navigator !== "undefined" && navigator.locks && typeof navigator.locks.request === "function")
-    return navigator.locks.request("zen-todo-sync", () => doSyncLocked(force));
+  if (typeof navigator !== "undefined" && navigator.locks && typeof navigator.locks.request === "function") {
+    const wait = timeoutSignal(LOCK_TIMEOUT_MS);
+    const opts = wait ? { signal: wait } : undefined;
+    return opts ? navigator.locks.request("zen-todo-sync", opts, () => doSyncLocked(force))
+      : navigator.locks.request("zen-todo-sync", () => doSyncLocked(force));
+  }
   return doSyncLocked(force);
 }
 /* Identifiant du fichier Drive mémorisé dans storage.local, lié à l'adresse du compte : la recherche
@@ -577,9 +615,9 @@ async function doSyncLocked(force) {
     if (!tk) return await authCode();          // transitoire ou dur : déjà consigné, aucun appel Drive
     email = await accountHint();               // getToken a pu réparer l'e-mail pendant la renégociation
     if (!email) {
-      const who = await fetchEmail(tk);        // une seule tentative, avant tout accès au Drive
-      if (!who) return await noteTransient();  // identité toujours inconnue : on ne synchronise pas
-      email = who;
+      const who = await userinfo(tk);          // une seule tentative, avant tout accès au Drive
+      if (!who.email) return await noteTransient(undefined, who.status);   // identité inconnue : on ne synchronise pas
+      email = who.email;
       await api.storage.local.set({ gAccount: { email, ts: Date.now() } });
     }
   }
@@ -719,19 +757,19 @@ Sync.probe = async () => {
     const meta = { name: "zen-todo-probe.json", parents: ["appDataFolder"] };
     const body = "--" + b + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + JSON.stringify(meta) +
       "\r\n--" + b + "\r\nContent-Type: application/json\r\n\r\n" + JSON.stringify({ probe: Date.now() }) + "\r\n--" + b + "--";
-    const cr = await fetch(SYNC_API + "/upload/drive/v3/files?uploadType=multipart&fields=id",
+    const cr = await bfetch(SYNC_API + "/upload/drive/v3/files?uploadType=multipart&fields=id",
       { method: "POST", cache: "no-store", headers: { Authorization: "Bearer " + tk, "Content-Type": "multipart/related; boundary=" + b }, body });
     out.create = cr.ok ? "ok" : "http:" + cr.status;
     if (!cr.ok) { out.detail = await cr.text().then(t => t.slice(0, 300)).catch(() => ""); console.log("[Zen Todo][probe]", out); return out; }
     const id = (await cr.json()).id;
-    const pr = await fetch(SYNC_API + "/upload/drive/v3/files/" + encodeURIComponent(id) + "?uploadType=media",
+    const pr = await bfetch(SYNC_API + "/upload/drive/v3/files/" + encodeURIComponent(id) + "?uploadType=media",
       { method: "PATCH", cache: "no-store", headers: { Authorization: "Bearer " + tk, "Content-Type": "application/json" }, body: JSON.stringify({ probe: 2 }) });
     out.update = pr.ok ? "ok" : "http:" + pr.status;
     if (!pr.ok) out.detail = await pr.text().then(t => t.slice(0, 300)).catch(() => "");
-    const gr = await fetch(SYNC_API + "/drive/v3/files/" + encodeURIComponent(id) + "?alt=media",
+    const gr = await bfetch(SYNC_API + "/drive/v3/files/" + encodeURIComponent(id) + "?alt=media",
       { cache: "no-store", headers: { Authorization: "Bearer " + tk } });
     out.readBack = gr.ok ? (await gr.text()) : "http:" + gr.status;
-    const dr = await fetch(SYNC_API + "/drive/v3/files/" + encodeURIComponent(id),
+    const dr = await bfetch(SYNC_API + "/drive/v3/files/" + encodeURIComponent(id),
       { method: "DELETE", cache: "no-store", headers: { Authorization: "Bearer " + tk } });
     out.delete = (dr.ok || dr.status === 204) ? "ok" : "http:" + dr.status;
   } catch (e) { out.erreur = String((e && e.message) || e); }
