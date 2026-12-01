@@ -14,6 +14,9 @@ import {
 const SINKS = [
   ["innerHTML assignment", /\binnerHTML\s*=/g],
   ["outerHTML assignment", /\bouterHTML\s*=/g],
+  // `innerHTML +=` appends parsed HTML just like `innerHTML =`: the "=" form above
+  // cannot match it because of the "+".
+  ["innerHTML/outerHTML append (+=)", /\b(?:inner|outer)HTML\s*\+=/g],
   ["insertAdjacentHTML call", /\binsertAdjacentHTML\s*\(/g],
   ["document.write call", /\bdocument\s*\.\s*write(?:ln)?\s*\(/g],
   ["eval call", /\beval\s*\(/g],
