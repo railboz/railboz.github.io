@@ -14,6 +14,7 @@ import * as utilTests from "./unit/util.test.mjs";
 import * as i18nTests from "./unit/i18n.test.mjs";
 import * as datepickerTests from "./unit/datepicker.test.mjs";
 import * as fakeChromeTests from "./unit/fake-chrome.test.mjs";
+import * as syncTests from "./unit/sync.test.mjs";
 
 const suite = createSuite();
 
@@ -29,5 +30,6 @@ utilTests.register(suite);
 i18nTests.register(suite);
 datepickerTests.register(suite);
 fakeChromeTests.register(suite);
+syncTests.register(suite);
 
 await suite.run();
