@@ -148,14 +148,15 @@ function scanSecrets(variant, allowEntries) {
   const files = listFiles(variant.dir).filter((rel) => extensions.some((ext) => rel.endsWith(ext)));
   for (const rel of files) {
     const source = readText(rel);
-    const lines = source.split("\n");
     for (const [label, pattern] of SECRETS) {
       const re = new RegExp(pattern.source, pattern.flags);
       let match;
       while ((match = re.exec(source))) {
         const line = lineAt(source, match.index);
-        const candidate = `${rel}:${line}: ${(lines[line - 1] || "").trim()}`;
-        if (!allowed(allowEntries, candidate)) hits.push({ rel, line, label });
+        // The allow-list is matched against the token itself, never against the
+        // whole source line: a public client ID used to launder any other secret
+        // sitting on the same line.
+        if (!allowed(allowEntries, match[0])) hits.push({ rel, line, label });
       }
     }
   }
@@ -163,6 +164,30 @@ function scanSecrets(variant, allowEntries) {
 }
 
 export function register(suite) {
+  // Self-test of the allow-list semantics: it is matched against the token, so a
+  // public client ID cannot launder another secret written on the same line.
+  // Without this, the whole secret scan can be neutered by one broad entry.
+  suite.test("security: the secret allow-list matches the matched token, not the source line", () => {
+    const allow = parseAllowList(SECRET_ALLOWLIST);
+    const problems = [];
+    const rel = `${VARIANTS[0].dir}/sync.js`;
+    const match = /GOOGLE_CLIENT_ID\s*=\s*"([^"]+)"/.exec(readText(rel));
+    if (!match) throw new Error(`${rel}: cannot find GOOGLE_CLIENT_ID; the self-test needs the public client id`);
+    const clientId = match[1];
+    if (!allowed(allow, clientId)) {
+      problems.push(`REGRESSION: the public client id token is no longer accepted by ${SECRET_ALLOWLIST}`);
+    }
+    const token = "AIzaSyDeliberatelyFakeTokenForTheSelfTest";
+    if (allowed(allow, token)) {
+      problems.push(`REGRESSION: "${token}" is accepted, so the allow-list leaks beyond the client id`);
+    }
+    const line = `${rel}:10: const GOOGLE_CLIENT_ID = "${clientId}"; const leak = "${token}";`;
+    if (allowed(allow, line)) {
+      problems.push("REGRESSION: an allow-list entry still matches the whole source line (one public id would launder any secret on that line)");
+    }
+    if (problems.length) throw new Error(problems.join("\n"));
+  });
+
   for (const variant of VARIANTS) {
     suite.test(`security[${variant.id}]: no HTML/JS injection sinks`, () => {
       const allow = parseAllowList(SINK_ALLOWLIST);
