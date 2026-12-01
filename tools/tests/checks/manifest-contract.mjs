@@ -78,6 +78,94 @@ function firstArgument(code, start) {
   return { text: code.slice(start, i), index: start };
 }
 
+// Text of the value that starts at `start`, quote/depth aware, stopping at a
+// top-level ",", "}" or ")". `url: authUrl(prompt, state, hint)` is a call with
+// commas in it: truncating on the first comma was why the old resolver never
+// yielded a URL and the launchWebAuthFlow check ran zero assertions.
+function valueExpression(code, start) {
+  let depth = 0;
+  let quote = "";
+  let i = start;
+  for (; i < code.length; i++) {
+    const c = code[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = "";
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") { quote = c; continue; }
+    if (c === "(" || c === "[" || c === "{") { depth++; continue; }
+    if (c === ")" || c === "]" || c === "}") {
+      if (depth === 0) break;
+      depth--;
+      continue;
+    }
+    if (c === "," && depth === 0) break;
+  }
+  return { text: code.slice(start, i).trim(), index: start };
+}
+
+function blockEnd(code, openIndex) {
+  let depth = 0;
+  let quote = "";
+  for (let i = openIndex; i < code.length; i++) {
+    const c = code[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = "";
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") { quote = c; continue; }
+    if (c === "{") depth++;
+    else if (c === "}") {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return code.length;
+}
+
+// `function authUrl(...) { ... return "https://accounts.google.com/..."; }`:
+// the first returned literal, so a `url: authUrl(...)` call site can be resolved
+// without a JS parser.
+// Index just after the ")" matching the "(" at `openIndex` (quote-aware).
+function matchingParen(code, openIndex) {
+  let depth = 0;
+  let quote = "";
+  for (let i = openIndex; i < code.length; i++) {
+    const c = code[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = "";
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") { quote = c; continue; }
+    if (c === "(") depth++;
+    else if (c === ")") {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return code.length;
+}
+
+function functionReturns(code) {
+  const out = new Map();
+  const re = /\bfunction\s+([A-Za-z_$][\w$]*)\s*\(/g;
+  let match;
+  while ((match = re.exec(code))) {
+    // match[0] ends with "(", so this walks the *parameter list* to its ")".
+    // (firstArgument stops at the first top-level comma: it is for call arguments.)
+    let open = matchingParen(code, match.index + match[0].length - 1);
+    while (open < code.length && /\s/.test(code[open])) open++;
+    if (code[open] !== "{") continue;
+    const body = code.slice(open, blockEnd(code, open));
+    const returned = /\breturn\s+(["'`])(https:\/\/[^"'`]+)\1/.exec(body);
+    if (returned) out.set(match[1], { url: returned[2], index: open + returned.index });
+  }
+  return out;
+}
+
 function resolveExpression(file, expression) {
   const found = [];
   for (const literal of literalsIn(expression.text)) {
@@ -88,6 +176,11 @@ function resolveExpression(file, expression) {
       found.push({ host: authorityOf(value), url: value, index: expression.index });
     }
   }
+  const call = /^\s*([A-Za-z_$][\w$]*)\s*\(/.exec(expression.text);
+  if (call && file.functions.has(call[1])) {
+    const fn = file.functions.get(call[1]);
+    found.push({ host: authorityOf(fn.url), url: fn.url, index: fn.index });
+  }
   return found;
 }
 
@@ -96,6 +189,7 @@ function resolveExpression(file, expression) {
 function networkSinks(file) {
   const connections = [];
   const navigations = [];
+  const unresolved = [];
   const push = (list, sink, target) => {
     if (target.host) list.push({ sink, ...target, rel: file.rel, line: lineAt(file.code, target.index) });
   };
@@ -116,17 +210,26 @@ function networkSinks(file) {
   }
 
   const authRe = /\.launchWebAuthFlow\s*\(/g;
+  const authCallSites = [];
   while ((match = authRe.exec(file.code))) {
     const argument = firstArgument(file.code, match.index + match[0].length);
-    const url = /\burl\s*:\s*([^,}]+)/.exec(argument.text);
-    if (!url) continue;
-    const start = argument.index + url.index + url[0].length - url[1].length;
-    for (const target of resolveExpression(file, { text: url[1], index: start })) {
-      push(navigations, "identity.launchWebAuthFlow()", target);
+    const site = { rel: file.rel, line: lineAt(file.code, match.index) };
+    authCallSites.push(site);
+    const url = /\burl\s*:/.exec(argument.text);
+    if (!url) {
+      unresolved.push({ ...site, why: "the launchWebAuthFlow() argument has no `url:` property" });
+      continue;
     }
+    const value = valueExpression(file.code, argument.index + url.index + url[0].length);
+    const targets = resolveExpression(file, value);
+    if (!targets.length) {
+      unresolved.push({ ...site, why: `cannot resolve \`url: ${value.text.replace(/\s+/g, " ").slice(0, 60)}\` to an https URL` });
+      continue;
+    }
+    for (const target of targets) push(navigations, "identity.launchWebAuthFlow()", target);
   }
 
-  return { connections, navigations };
+  return { connections, navigations, authCallSites, unresolved };
 }
 
 function loadJsFiles(variant) {
@@ -135,7 +238,7 @@ function loadJsFiles(variant) {
     .map((rel) => {
       const source = readText(rel);
       const code = stripJsComments(source);
-      return { rel, code, constants: constantUrls(code) };
+      return { rel, code, constants: constantUrls(code), functions: functionReturns(code) };
     });
 }
 
@@ -194,12 +297,28 @@ export function register(suite) {
 
     suite.test(`manifest[${variant.id}]: identity.launchWebAuthFlow only opens the Google authorize endpoint`, () => {
       const problems = [];
+      let callSites = 0;
+      let navigations = 0;
       for (const file of jsFiles) {
-        for (const target of networkSinks(file).navigations) {
+        const sinks = networkSinks(file);
+        callSites += sinks.authCallSites.length;
+        navigations += sinks.navigations.length;
+        for (const site of sinks.unresolved) {
+          problems.push(`${site.rel}:${site.line}: ${site.why}; this call site would be asserted on nothing`);
+        }
+        for (const target of sinks.navigations) {
           if (!OAUTH_AUTHORIZE_HOSTS.has(target.host)) {
             problems.push(`${target.rel}:${target.line}: ${target.sink} opens https://${target.host}, which is not an allow-listed OAuth authorize host (${[...OAUTH_AUTHORIZE_HOSTS].join(", ")})`);
           }
         }
+      }
+      // A check that resolves nothing is green for the wrong reason: it must fail
+      // closed instead of reporting success with zero assertions.
+      if (callSites === 0) {
+        problems.push(`${manifests.get(variant.id).rel}: no identity.launchWebAuthFlow() call site in the ${variant.id} package (expected one OAuth flow); this check would be vacuous`);
+      }
+      if (callSites > 0 && navigations === 0) {
+        problems.push(`${manifests.get(variant.id).rel}: ${callSites} identity.launchWebAuthFlow() call site(s) but 0 resolved navigation; the authorize-host assertion would run on nothing`);
       }
       if (problems.length) throw new Error(problems.join("\n"));
     });
