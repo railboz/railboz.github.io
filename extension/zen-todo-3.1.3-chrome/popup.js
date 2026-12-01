@@ -1419,7 +1419,14 @@ $("restore-backup").addEventListener("click", async () => {
 
 function applyLang(l, opts) {
   if (!isLang(l)) l = defaultLang();   // valeur absente/inconnue : langue du navigateur, jamais l'anglais par accident
-  setLang(l); applyStaticI18n(); render(); addDue.refresh(); addRepeat.refresh(); resetWipe(); resetRestore();
+  setLang(l); applyStaticI18n(); render();
+  // addDue.refresh() réécrit le champ date depuis sa valeur interne : une date à moitié tapée (ou
+  // invalide) serait effacée quand la synchro réécrit `lang`. On saute ce seul rafraîchissement
+  // tant que la saisie n'est pas encore une date valide ; le reste de la langue s'applique.
+  const dueInput = addDue.root.querySelector("input");
+  const dueDirty = !!dueInput && dueInput.value.trim() !== "" && addDue.get() === null;
+  if (!dueDirty) addDue.refresh();
+  addRepeat.refresh(); resetWipe(); resetRestore();
   // Au démarrage, les raccourcis (3 appels api.commands.getAll) attendent la première peinture :
   // ils ne sont pas nécessaires à l'affichage de la liste.
   if (!(opts && opts.deferShortcuts)) loadShortcut();
