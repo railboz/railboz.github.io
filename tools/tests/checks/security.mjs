@@ -1,6 +1,7 @@
 // Requirement 2: static security guardrails describing the TARGET state.
 // Every violation is reported as <file>:<line> so it points at real code.
 import { VARIANTS } from "../lib/paths.mjs";
+import { tokenizeHtml } from "../lib/html.mjs";
 import {
   isFile,
   listFiles,
@@ -75,21 +76,30 @@ function scanSinks(variant, allowEntries) {
   return hits;
 }
 
+// Inline handlers and javascript: URLs, on a quote-aware tokenisation of the raw
+// HTML. The previous tag regex used "[^<>]*" for attributes, so a ">" inside a
+// quoted value ("a > b") truncated the tag before any on*= attribute in it could
+// be scanned. Malformed markup is reported instead of silently shrinking
+// coverage: this scan must never become vacuous.
 function scanInlineHandlers(variant) {
   const hits = [];
   for (const rel of htmlFiles(variant)) {
-    const source = stripHtmlComments(readText(rel));
-    for (const tag of htmlTags(source)) {
-      const attr = /\son[a-z]+\s*=/gi;
-      let match;
-      while ((match = attr.exec(tag.raw))) {
-        hits.push({ rel, line: lineAt(source, tag.index + match.index), what: `inline handler ${match[0].trim()}` });
-      }
+    const source = readText(rel);
+    const { tags, problems } = tokenizeHtml(source);
+    for (const problem of problems) {
+      hits.push({ rel, line: lineAt(source, problem.index), what: `unscannable HTML (${problem.message})` });
     }
-    const jsUrl = /(?:href|src)\s*=\s*["']\s*javascript:/gi;
-    let match;
-    while ((match = jsUrl.exec(source))) {
-      hits.push({ rel, line: lineAt(source, match.index), what: "javascript: URL" });
+    for (const tag of tags) {
+      if (tag.closing) continue;
+      for (const attr of tag.attributes) {
+        const name = attr.name.toLowerCase();
+        if (/^on[a-z]+$/.test(name)) {
+          hits.push({ rel, line: lineAt(source, attr.nameIndex), what: `inline handler ${attr.name}` });
+        }
+        if ((name === "href" || name === "src") && attr.value && /^\s*javascript:/i.test(attr.value)) {
+          hits.push({ rel, line: lineAt(source, attr.valueIndex), what: "javascript: URL" });
+        }
+      }
     }
   }
   return hits;
