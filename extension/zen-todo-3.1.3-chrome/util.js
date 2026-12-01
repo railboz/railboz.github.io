@@ -28,8 +28,10 @@ const RESERVED_IDS = new Set(Object.getOwnPropertyNames(Object.prototype));
 function newId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
 
 // Retire les caractères de contrôle et ceux qui inversent le sens de lecture (usurpation d'affichage), borne la longueur.
+// Les marques d'isolation (LRI/RLI/FSI/PDI, U+2066-U+2069) et les signes de direction (U+200E/U+200F)
+// produisent le même effet de tromperie visuelle que LRE/RLO : même nettoyage.
 function cleanText(s, max) {
-  return String(s == null ? "" : s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\ufeff]/g, "").slice(0, max);
+  return String(s == null ? "" : s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "").slice(0, max);
 }
 function validIso(s) {
   if (typeof s !== "string" || !ISO_DATE_RE.test(s)) return false;
@@ -72,9 +74,14 @@ function uniqueIds(list, prefix) {
 
 // Liste brute (stockage local ou document distant) -> éléments validés, identifiants uniques.
 // `cap` absent : aucune troncature (l'arrière-plan relit une liste déjà bornée par l'interface).
+// Le plafond se compare à `null`, pas à la véracité : `0` est un plafond valide (aucun élément).
+// Il s'applique APRÈS la validation : une entrée corrompue en tête ne doit pas consommer le quota
+// et faire disparaître des entrées valides situées au-delà.
 function parseList(raw, sanitize, prefix, cap) {
   const list = Array.isArray(raw) ? raw : [];
-  return uniqueIds((cap ? list.slice(0, cap) : list).map(sanitize).filter(Boolean), prefix);
+  const valid = list.map(sanitize).filter(Boolean);
+  const capped = cap == null ? valid : valid.slice(0, Math.max(0, cap));
+  return uniqueIds(capped, prefix);
 }
 
 // Ne garde que les champs connus, avec le bon type : un stockage modifié ou corrompu ne peut rien injecter.
