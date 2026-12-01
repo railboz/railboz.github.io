@@ -61,8 +61,10 @@ function mk(tag, cls, content) {
   if (cls) e.className = cls;
   if (content != null && content !== "") {
     if (typeof content === "object" && content[SVG_MARK] === true) {
+      // Icône de confiance refusée par la liste blanche : on n'affiche rien. Recopier le balisage
+      // dans le texte afficherait « <svg …> » en clair au milieu de l'interface.
       const n = svgNode(content);
-      if (n) e.appendChild(n); else e.textContent = content.markup;
+      if (n) e.appendChild(n);
     } else if (typeof content === "string" && content.startsWith("<svg")) {
       const n = svgLegacyNode(content);
       if (n) e.appendChild(n); else e.textContent = content;   // markup non conforme : jamais interprété
@@ -70,7 +72,9 @@ function mk(tag, cls, content) {
   }
   return e;
 }
-function toIso(y, m, d) { return `${y}-${pad2(m + 1)}-${pad2(d)}`; }
+// L'année est complétée : sans le padStart, 999 produisait « 999-12-31 », refusé par ISO_DATE_RE
+// et la date choisie disparaissait silencieusement à l'enregistrement.
+function toIso(y, m, d) { return `${String(y).padStart(4, "0")}-${pad2(m + 1)}-${pad2(d)}`; }
 
 /* ---------- registre partagé des pickers ---------- */
 // Avant : chaque picker ajoutait 2 écouteurs à `document` (6 au total), retirés seulement si un
@@ -78,13 +82,27 @@ function toIso(y, m, d) { return `${y}-${pad2(m + 1)}-${pad2(d)}`; }
 // d'écouteurs pour tous les pickers ; les entrées déconnectées sont balayées à chaque événement.
 const DP_PICKERS = new Set();
 let dpBound = false;
+let dpObserver = null;
 
 function dpSweep() {
   for (const p of DP_PICKERS) if (!p.root.isConnected) DP_PICKERS.delete(p);
+  if (DP_PICKERS.size === 0 && dpObserver) { dpObserver.disconnect(); dpObserver = null; }
+}
+// Un picker abandonné ne doit pas rester dans le registre (il retient tout le sous-arbre du
+// formulaire d'édition). Les seuls événements `mousedown`/`dp-open` ne suffisent pas : la fermeture
+// au clavier (Échap) puis le rendu qui remplace la ligne n'en déclenchent aucun. Un unique
+// MutationObserver sur les insertions/retraits de nœuds couvre ce cas sans travail par image :
+// son rappel se contente de vérifier `isConnected` sur les pickers vivants, et il est débranché
+// dès que le registre est vide.
+function dpObserve() {
+  if (dpObserver || typeof MutationObserver !== "function" || !document.documentElement) return;
+  dpObserver = new MutationObserver(() => dpSweep());
+  dpObserver.observe(document.documentElement, { childList: true, subtree: true });
 }
 function trackPicker(root, isOpen, close) {
   const entry = { root, isOpen, close };
   DP_PICKERS.add(entry);
+  dpObserve();
   if (!dpBound) {
     dpBound = true;
     document.addEventListener("mousedown", (e) => {
@@ -115,9 +133,55 @@ function parseDateField(str) {
   return toIso(y, m - 1, d);
 }
 
+// Masque de saisie de la date : mêmes champs 2/2/4 et même séparateur qu'avant, avec deux
+// corrections. (1) La position du curseur est conservée : l'ancien code réécrivait input.value,
+// ce qui renvoyait le curseur à la fin et empêchait de corriger un champ du milieu. (2) Un champ
+// quitté par un séparateur est complété d'un zéro : « 1/2/2026 » donne « 01/02/2026 » au lieu de
+// « 12/20/26 », refusé ensuite sans explication.
+function maskDateValue(raw, previous, sp) {
+  const W = [2, 2, 4];
+  const text = String(raw == null ? "" : raw);
+  const seps = (s) => (String(s == null ? "" : s).match(/[^0-9]+/g) || []).length;
+  const typedSep = seps(text) > seps(previous);   // un séparateur vient d'être saisi
+  const fields = [[], [], []];
+  const boundary = [0, 0, 0];   // position brute où l'on passe au champ suivant
+  let field = 0, reached = 0, digits = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch >= "0" && ch <= "9") {
+      if (digits === 8) break;
+      digits++;
+      if (fields[field].length < W[field]) fields[field].push({ ch, at: i });
+      else if (field < 2) { field++; boundary[field] = i; fields[field].push({ ch, at: i }); reached = field; }
+    } else if (field < 2) {
+      if (typedSep && fields[field].length === 1) fields[field].unshift({ ch: "0", at: fields[field][0].at });
+      field++; boundary[field] = i; reached = field;
+    }
+  }
+  let start = 0;   // séparateur saisi avant tout chiffre : le champ vide de tête est ignoré
+  while (start < reached && fields[start].length === 0) start++;
+  const chars = [];
+  for (let f = start; f <= reached; f++) {
+    if (f > start) chars.push({ ch: sp, at: boundary[f] });
+    for (const c of fields[f]) chars.push(c);
+  }
+  return {
+    value: chars.map((c) => c.ch).join(""),
+    // Index de sortie correspondant à l'index brut `index` : on s'arrête avant le premier
+    // caractère produit après cette position. Le zéro ajouté et le séparateur sont ancrés à la
+    // position qui les a fait apparaître, donc le curseur ne saute pas.
+    at(index) {
+      let i = 0;
+      while (i < chars.length && chars[i].at < index) i++;
+      return i;
+    }
+  };
+}
+
 function createDatePicker(initialIso) {
   let value = initialIso || null;
   let vy, vm, open = false;
+  let masked = "";   // dernière valeur écrite par le masque (détecte un séparateur saisi)
 
   const root = mk("div", "dp");
   const field = mk("div", "dp-field");
@@ -130,8 +194,25 @@ function createDatePicker(initialIso) {
   const pop = mk("div", "dp-pop"); pop.hidden = true;
   root.append(field, pop);
 
+  // Squelette construit une seule fois : changer de mois ne remplace que le titre et la grille,
+  // donc le bouton ‹ / › qui a le focus reste dans le document.
+  const head = mk("div", "dp-head");
+  const prev = mk("button", "dp-nav", "‹"); prev.type = "button";
+  const next = mk("button", "dp-nav", "›"); next.type = "button";
+  const title = mk("span", "dp-title");
+  const grid = mk("div", "dp-grid");
+  const foot = mk("div", "dp-foot");
+  const bt = mk("button", "dp-link"); bt.type = "button";
+  const bc = mk("button", "dp-link"); bc.type = "button";
+  head.append(prev, title, next);
+  foot.append(bc, bt);
+  pop.append(head, grid, foot);
+
+  const todayIso = () => { const n = new Date(); return toIso(n.getFullYear(), n.getMonth(), n.getDate()); };
+
   function refresh() {
     input.value = formatDateField(value);
+    masked = input.value;
     input.placeholder = t("datePlaceholder");
     input.setAttribute("aria-label", t("datePlaceholder"));
     btn.title = t("openCalendar"); btn.setAttribute("aria-label", btn.title);
@@ -142,20 +223,23 @@ function createDatePicker(initialIso) {
   }
   function setOpen(v) { open = v; pop.hidden = !v; if (v) { document.dispatchEvent(new CustomEvent("dp-open", { detail: root })); const b = value ? value.split("-") : null; const n = new Date();
     vy = b ? +b[0] : n.getFullYear(); vm = b ? +b[1] - 1 : n.getMonth(); draw(); } }
-  function pick(iso) { value = iso; input.value = formatDateField(iso); field.classList.remove("invalid"); input.removeAttribute("aria-invalid"); clearErr(); setOpen(false); }
+  function pick(iso) { value = iso; input.value = formatDateField(iso); masked = input.value; field.classList.remove("invalid"); input.removeAttribute("aria-invalid"); clearErr(); setOpen(false); }
+
+  function shiftMonth(delta) {
+    vm += delta;
+    if (vm < 0) { vm = 11; vy--; }
+    if (vm > 11) { vm = 0; vy++; }
+    if (vy < 1900) { vy = 1900; vm = 0; }   // même borne que la saisie : aucune année < 1900 sélectionnable
+    draw();
+  }
+  prev.onclick = () => shiftMonth(-1);
+  next.onclick = () => shiftMonth(1);
 
   function draw() {
-    pop.replaceChildren();
-    const head = mk("div", "dp-head");
-    const prev = mk("button", "dp-nav", "‹"); prev.type = "button"; prev.title = t("prevMonth");
-    const next = mk("button", "dp-nav", "›"); next.type = "button"; next.title = t("nextMonth");
-    const title = mk("span", "dp-title");
+    prev.title = t("prevMonth"); next.title = t("nextMonth");
+    bt.textContent = t("today"); bc.textContent = t("clearDate");
     title.textContent = new Date(vy, vm, 1).toLocaleDateString(locale(), { month: "long", year: "numeric" });
-    prev.onclick = () => { vm--; if (vm < 0) { vm = 11; vy--; } draw(); };
-    next.onclick = () => { vm++; if (vm > 11) { vm = 0; vy++; } draw(); };
-    head.append(prev, title, next);
-
-    const grid = mk("div", "dp-grid");
+    grid.replaceChildren();
     const ws = LANG === "en" ? 0 : 1;
     for (let i = 0; i < 7; i++) {
       const w = mk("span", "dp-wd");
@@ -164,29 +248,30 @@ function createDatePicker(initialIso) {
     }
     const offset = (new Date(vy, vm, 1).getDay() - ws + 7) % 7;
     for (let i = 0; i < offset; i++) grid.appendChild(mk("span"));
-    const n = new Date(), todayIso = toIso(n.getFullYear(), n.getMonth(), n.getDate());
+    const today = todayIso();
     for (let d = 1; d <= new Date(vy, vm + 1, 0).getDate(); d++) {
       const iso = toIso(vy, vm, d);
-      const b = mk("button", "dp-day" + (iso === value ? " sel" : "") + (iso === todayIso ? " today" : ""));
+      const b = mk("button", "dp-day" + (iso === value ? " sel" : "") + (iso === today ? " today" : ""));
       b.type = "button"; b.textContent = d; b.onclick = () => pick(iso);
       grid.appendChild(b);
     }
-    const foot = mk("div", "dp-foot");
-    const bt = mk("button", "dp-link"); bt.type = "button"; bt.textContent = t("today"); bt.onclick = () => pick(todayIso);
-    const bc = mk("button", "dp-link"); bc.type = "button"; bc.textContent = t("clearDate"); bc.onclick = () => pick(null);
-    foot.append(bc, bt);
-    pop.append(head, grid, foot);
   }
+  bt.onclick = () => pick(todayIso());
+  bc.onclick = () => pick(null);
 
   input.addEventListener("input", () => {
-    const g = input.value.replace(/\D/g, "").slice(0, 8);
-    const sp = dateSep();
-    input.value = g.slice(0, 2) + (g.length > 2 ? sp + g.slice(2, 4) : "") + (g.length > 4 ? sp + g.slice(4) : "");
-    value = parseDateField(input.value);
+    const raw = input.value;
+    const caret = typeof input.selectionStart === "number" ? input.selectionStart : raw.length;
+    const caretEnd = typeof input.selectionEnd === "number" ? input.selectionEnd : caret;
+    const out = maskDateValue(raw, masked, dateSep());
+    if (out.value !== raw) input.value = out.value;
+    masked = out.value;
+    if (typeof input.setSelectionRange === "function") input.setSelectionRange(out.at(caret), out.at(caretEnd));
+    value = parseDateField(out.value);
     field.classList.remove("invalid");
     input.removeAttribute("aria-invalid");
     clearErr();
-    if (open && value) { const b = value.split("-"); vy = +b[0]; vm = +b[1] - 1; draw(); }
+    if (open && value) { const p = value.split("-"); vy = +p[0]; vm = +p[1] - 1; draw(); }
   });
   input.addEventListener("blur", () => { if (input.value && value === null) { field.classList.add("invalid"); input.setAttribute("aria-invalid", "true"); setErr(t("invalidDate")); } });
   btn.addEventListener("click", () => setOpen(!open));
