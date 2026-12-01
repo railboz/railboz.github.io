@@ -339,25 +339,38 @@ async function record(code, detail) {   // rend le résultat visible dans l'inte
 }
 // Message d'erreur renvoyé par Google (ex. « Google Drive API has not been used in project… »).
 // Sans lui, l'interface ne peut afficher qu'un « Échec de la synchronisation » générique.
-async function apiErrorDetail(r) {
+function detailOf(txt) {
   try {
-    const txt = await r.text();
-    try {
-      const j = JSON.parse(txt);
-      const e = j && j.error;
-      const msg = (e && (e.message || e.status)) || (j && j.error_description) || txt;
-      return cleanText(String(msg), 300);
-    } catch (e) { return cleanText(txt, 300); }
-  } catch (e) { return ""; }
+    const j = JSON.parse(txt);
+    const e = j && j.error;
+    const msg = (e && (e.message || e.status)) || (j && j.error_description) || txt;
+    return cleanText(String(msg), 300);
+  } catch (e) { return cleanText(txt, 300); }
+}
+async function apiErrorDetail(r) {
+  try { return detailOf(await r.text()); } catch (e) { return ""; }
 }
 async function gfetch(url, opts = {}) {
   const tk = await getToken(false);
   if (!tk) throw new Error("noauth");
-  let r = await fetch(url, { ...opts, cache: "no-store", headers: { ...(opts.headers || {}), Authorization: "Bearer " + tk } });
-  if (r.status === 401) {
+  const call = (token) => bfetch(url, { ...opts, cache: "no-store", headers: { ...(opts.headers || {}), Authorization: "Bearer " + token } });
+  let r = await call(tk);
+  if (r.status === 401 || r.status === 403) {
+    // 403 : seul un refus de portée (reason=insufficientPermissions) est un problème de jeton ; les
+    // autres 403 (quota, fichier interdit) restent des erreurs ordinaires traitées plus bas.
+    // La raison n'est pas dans `error.message` : il faut inspecter le corps brut.
+    let txt = "";
+    if (r.status === 403) { try { txt = await r.text(); } catch (e) { txt = ""; } }
+    const scope = r.status === 403 && /insufficientPermissions/i.test(txt);
+    const detail = txt ? detailOf(txt) : "";
+    if (r.status === 403 && !scope) { const err = new Error("http:403"); if (detail) err.detail = detail; throw err; }
+    // Jeton refusé ou portées retirées : on l'oublie AVANT de renégocier, sinon chaque cycle
+    // repayait une requête vouée à l'échec avec le même jeton mort (escalade en ~45 min).
+    await api.storage.local.remove("gToken");
+    if (scope) { await record("reauth", detail); throw new Error("noauth"); }   // reconnexion manuelle obligatoire
     const tk2 = await getToken(true);
     if (!tk2) throw new Error("noauth");
-    r = await fetch(url, { ...opts, cache: "no-store", headers: { ...(opts.headers || {}), Authorization: "Bearer " + tk2 } });
+    r = await call(tk2);
   }
   if (!r.ok) {
     const detail = await apiErrorDetail(r);
