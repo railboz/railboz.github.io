@@ -14,12 +14,18 @@
 | `identity` | ouvrir la fenêtre de connexion Google (synchronisation optionnelle uniquement) |
 | `host_permissions` → `https://*.extensions.allizom.org/*` | sur Firefox Android : reconnaître l'URL de retour du flux de connexion Google (origine de retour OAuth), y compris si la page de fond a été déchargée. Seule cette origine est observable ; aucune URL n'est enregistrée ni transmise. |
 
+Les deux variantes ne déclarent pas la même liste : côté Chrome uniquement `sidePanel` et les deux
+`host_permissions` Google (`https://www.googleapis.com/*`, `https://oauth2.googleapis.com/*`) ; côté Firefox
+uniquement `https://*.extensions.allizom.org/*`. Firefox n'a pas besoin des deux hôtes Google : les points
+d'entrée répondent en CORS, et la CSP `connect-src` les autorise dans les deux variantes.
+
 L'extension n'accède ni à l'historique ni aux téléchargements. La permission `tabs` — qui donnerait l'URL de
 **tous** les onglets ouverts, en permanence — n'est pas demandée : une autorisation d'hôte limitée à l'origine
-de retour OAuth (`https://*.extensions.allizom.org/*`) suffit à lire cette URL dans l'écouteur
-(`background.js:119-126`), qui ignore toutes les autres navigations et ne journalise rien ; le retour est analysé
-dans `sync.js:105-121`. Sur les navigateurs de bureau, ce flux n'est même pas utilisé (la fenêtre `identity`
-intégrée s'en charge) : l'autorisation ne sert qu'au cas Android.
+de retour OAuth (`https://*.extensions.allizom.org/*`) suffit à lire cette URL dans le gestionnaire
+`api.tabs.onUpdated` du bloc `needsTabAuth` de `background.js` (`234-237` à la date de 3.1.12), qui ignore
+toutes les autres navigations et ne journalise rien ; le retour est analysé par `Sync.resumeTabAuth` de
+`sync.js` (`150-161` à la date de 3.1.12). Sur les navigateurs de bureau, ce flux n'est même pas utilisé (la
+fenêtre `identity` intégrée s'en charge) : l'autorisation ne sert qu'au cas Android.
 Aucun script injecté dans les pages : l'extension ne peut pas lire ce que vous consultez.
 
 ## Protections techniques
