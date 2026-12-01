@@ -120,6 +120,17 @@ export const GOOGLE_HOSTS = new Set(["www.googleapis.com", "oauth2.googleapis.co
 export const OAUTH_RETURN_SUFFIX = ".extensions.allizom.org";
 export const OAUTH_RETURN_PATTERN = `https://*${OAUTH_RETURN_SUFFIX}/*`;
 
+// The exact set each package must declare. A *subset* is a finding too: emptying
+// host_permissions used to pass every per-entry check, while the OAuth return
+// flow (Firefox tab auth) and the two Google endpoints stop working. Chrome talks
+// to the two endpoints from extension pages (fetch + CORS), Firefox additionally
+// watches the identity.getRedirectURL() return URL, so each list is complete on
+// its own -- fail closed on any missing or unexpected entry.
+export const EXPECTED_HOST_PERMISSIONS = new Map([
+  ["chrome", ["https://www.googleapis.com/*", "https://oauth2.googleapis.com/*"]],
+  ["firefox", [OAUTH_RETURN_PATTERN]],
+]);
+
 export function parseMatchPattern(entry) {
   const match = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/]*)(\/.*)?$/.exec(String(entry).trim());
   if (!match) return null;
