@@ -17,6 +17,11 @@
       <div id="subtitle" class="sub"></div>
     </div>
     <div class="counter"><b id="left">0</b><span data-i18n="left"></span></div>
+    <button id="new-task-toggle" class="icon-btn new-btn" type="button"
+            aria-expanded="false" aria-controls="add-panel" data-i18n-title="newTaskToggle">
+      <svg class="ico-plus" viewBox="0 0 24 24" width="18" height="18" fill="none"
+           stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
     <button id="sync-ind" class="icon-btn" type="button" hidden>
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19a4.5 4.5 0 0 0 .42-8.98 6.5 6.5 0 0 0-12.7 1.61A4 4 0 0 0 6 19z"/></svg>
     </button>
@@ -35,19 +40,6 @@
   </nav>
 
   <div id="main-view" class="view">
-    <form id="add-form" class="card" autocomplete="off">
-      <input id="new-text" type="text" maxlength="200" data-i18n-placeholder="newTask">
-      <div class="opt-toggles">
-        <button id="details-toggle" class="note-toggle" type="button" aria-expanded="false" aria-controls="add-row"><span aria-hidden="true">+</span><span data-i18n="detailsToggle"></span></button>
-        <button id="note-toggle" class="note-toggle" type="button" aria-expanded="false" aria-controls="new-note"><span aria-hidden="true">+</span><span data-i18n="addNote"></span></button>
-      </div>
-      <textarea id="new-note" class="note-input" rows="2" maxlength="500" data-i18n-placeholder="notePlaceholder"></textarea>
-      <div class="row" id="add-row">
-        <select id="new-priority"></select>
-        <button type="submit" class="add-btn" id="add-btn"><span class="plus">+</span><span data-i18n="add"></span></button>
-      </div>
-    </form>
-
     <div class="toolbar">
       <div id="search-box" class="search" hidden>
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
@@ -55,6 +47,21 @@
         <button id="search-clear" type="button" class="search-x" data-i18n-title="clearSearch" hidden>×</button>
       </div>
       <select id="sort-select" class="sort-select" data-i18n-title="sortTitle"></select>
+    </div>
+
+    <div id="add-panel" hidden>
+      <form id="add-form" class="card" autocomplete="off">
+        <input id="new-text" type="text" maxlength="200" data-i18n-placeholder="newTask">
+        <div class="opt-toggles">
+          <button id="details-toggle" class="note-toggle" type="button" aria-expanded="false" aria-controls="add-row"><span aria-hidden="true">+</span><span data-i18n="detailsToggle"></span></button>
+          <button id="note-toggle" class="note-toggle" type="button" aria-expanded="false" aria-controls="new-note"><span aria-hidden="true">+</span><span data-i18n="addNote"></span></button>
+        </div>
+        <textarea id="new-note" class="note-input" rows="2" maxlength="500" data-i18n-placeholder="notePlaceholder"></textarea>
+        <div class="row" id="add-row">
+          <select id="new-priority"></select>
+          <button type="submit" class="add-btn" id="add-btn"><span class="plus">+</span><span data-i18n="add"></span></button>
+        </div>
+      </form>
     </div>
 
     <div id="filters" class="filters" role="group" hidden></div>

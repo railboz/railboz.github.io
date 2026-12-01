@@ -74,6 +74,9 @@ function playSound(type) {
 
 const $ = (id) => document.getElementById(id);
 const list = $("list");
+// Formulaire d'ajout : replié derrière le bouton + de l'en-tête (toujours en ligne sur Android).
+const addToggle = $("new-task-toggle"), addPanel = $("add-panel");
+if (IS_ANDROID) addPanel.hidden = false;   // Android : formulaire en ligne, jamais derrière le +
 // SEC-10 : les identifiants lus dans le stockage sont déjà contraints par safeId(), mais une
 // valeur n'est jamais concaténée brute dans un sélecteur CSS : on l'échappe (une donnée
 // inattendue ne peut pas viser un autre nœud que celui voulu).
@@ -215,7 +218,7 @@ function doRemove(ids) {
   showToast(items.length === 1 ? t("taskDeleted") : t("tasksDeleted", { n: items.length }));
   // HIG : après une suppression, le focus doit rester dans la liste (ou revenir à l'action d'ajout).
   // Sur Android, viser le champ texte rouvrirait le clavier : on vise le bouton « Ajouter ».
-  const next = list.querySelector(".task .check") || (IS_ANDROID ? $("add-btn") : $("new-text"));
+  const next = list.querySelector(".task .check") || (IS_ANDROID ? $("add-btn") : addToggle);
   if (next) { try { next.focus({ preventScroll: true }); } catch (e) { try { next.focus(); } catch (e2) {} } }
 }
 $("toast-undo").addEventListener("click", () => {
@@ -533,13 +536,13 @@ function completeToggle(task) {
 function focusTaskCheck(id) {
   let n = list.querySelector('.task[data-id="' + cssEsc(id) + '"] .check');
   // Tâche devenue invisible (filtre « À faire », recherche, tri) : ne pas laisser le focus au document.
-  if (!n) n = list.querySelector(".task .check") || (IS_ANDROID ? $("add-btn") : $("new-text"));
+  if (!n) n = list.querySelector(".task .check") || (IS_ANDROID ? $("add-btn") : addToggle);
   if (!n) return;
   try { n.focus({ preventScroll: true }); } catch (e) { try { n.focus(); } catch (e2) {} }
 }
 // Retour du focus sur le bouton « Modifier » après la fermeture d'une feuille ou d'une édition.
 function focusTaskEdit(id) {
-  const n = list.querySelector('.task[data-id="' + cssEsc(id) + '"] .edit-btn') || (IS_ANDROID ? $("add-btn") : $("new-text"));
+  const n = list.querySelector('.task[data-id="' + cssEsc(id) + '"] .edit-btn') || (IS_ANDROID ? $("add-btn") : addToggle);
   if (!n) return;
   try { n.focus({ preventScroll: true }); } catch (e) { try { n.focus(); } catch (e2) {} }
 }
@@ -644,6 +647,32 @@ $("new-priority").after(addDue.root);
 const addRepeat = createRepeatPicker("none");
 addDue.root.after(addRepeat.root);
 
+/* #add-panel : le formulaire n'est visible qu'après un clic sur le + de l'en-tête ; la recherche
+   et le tri restent au-dessus, donc ils ne bougent pas quand le panneau s'ouvre ou se ferme.
+   Le brouillon (note, date, répétition) survit à la fermeture : il n'est vidé qu'après un ajout. */
+function openAddPanel() {
+  if (IS_ANDROID || !addPanel.hidden) return;
+  addPanel.hidden = false;
+  addToggle.setAttribute("aria-expanded", "true");
+  $("main-view").scrollTop = 0;
+  $("new-text").focus();
+}
+function closeAddPanel(toToggle) {
+  if (IS_ANDROID || addPanel.hidden) return;   // Android : formulaire en ligne, jamais replié
+  addPanel.hidden = true;
+  addToggle.setAttribute("aria-expanded", "false");
+  if (toToggle) addToggle.focus();
+}
+// Point d'entrée de l'onglet « Tâches » : le + sur desktop, le champ (toujours en ligne) sur Android.
+function focusAddEntry() { (IS_ANDROID ? $("new-text") : addToggle).focus(); }
+addToggle.addEventListener("click", () => { if (addPanel.hidden) openAddPanel(); else closeAddPanel(false); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !addPanel.hidden) closeAddPanel(true); });
+document.addEventListener("mousedown", (e) => {
+  if (addPanel.hidden) return;
+  if (addToggle.contains(e.target) || addPanel.contains(e.target)) return;
+  closeAddPanel(false);   // clic à l'extérieur : on ferme sans voler le focus
+});
+
 $("add-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const v = $("new-text").value.trim();
@@ -666,7 +695,8 @@ $("add-form").addEventListener("submit", async (e) => {
   $("new-priority").value = defaultPriority; addRepeat.set("none");
   $("add-form").classList.remove("note-open", "details-open");   // note et détails repliés après l'ajout
   syncAddToggles();
-  persist(); render(); $("new-text").focus();
+  persist(); render(); closeAddPanel(true);
+  if (IS_ANDROID) $("new-text").focus();
 });
 
 /* note et détails repliables sur mobile (masqués par défaut sur desktop) */
@@ -1031,13 +1061,14 @@ function applyView() {
   $("settings-view").hidden = !inSettings;
   $("tabs").hidden = inSettings;
   document.querySelectorAll(".tab").forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === currentTab)));
+  if (inSettings || currentTab !== "tasks") closeAddPanel(false);   // le panneau ne survit pas à un changement de vue
   syncSheet();
 }
 document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => {
   if (b.dataset.tab === currentTab) return;
   currentTab = b.dataset.tab; api.storage.local.set({ tab: currentTab }); applyView();
   if (currentTab === "projects") { renderProjects(); if (!focusActiveEdit()) $("new-project").focus(); }
-  else { render(); if (!focusActiveEdit()) $("new-text").focus(); }
+  else { render(); if (!focusActiveEdit()) focusAddEntry(); }
 }));
 
 /* ---------- réglages ---------- */
@@ -1431,7 +1462,7 @@ api.storage.local.get({ tasks: [], lang: null, defaultPriority: "medium", badge:
     loadShortcut();
     setTimeout(() => Sync.auto(), 0);
   });
-  if (currentTab === "projects") $("new-project").focus(); else $("new-text").focus();
+  if (currentTab === "projects") $("new-project").focus(); else focusAddEntry();
 });
 $("theme-toggle").addEventListener("click", () => { setTheme(THEME === "dark" ? "light" : "dark"); applyThemeUI(); api.storage.local.set({ theme: THEME }); touchSettings(); });
 document.querySelectorAll(".theme").forEach(b => b.addEventListener("click", () => { setTheme(b.dataset.theme); applyThemeUI(); api.storage.local.set({ theme: THEME }); touchSettings(); }));
