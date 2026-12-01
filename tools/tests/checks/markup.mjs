@@ -1,0 +1,248 @@
+// DOM contract between the shipped JS and the shipped HTML.
+//
+// The extension has no build step and no bundler: popup.js grabs its nodes with
+// `$("<id>")` (a `document.getElementById` alias) and immediately calls
+// `.addEventListener` on them. A typo, a removed element or a wrapper added
+// around a node is therefore a dead popup at runtime, invisible to the syntax
+// and security checks. These checks read the two HTML pages **as text** with the
+// quote-aware tokeniser in lib/html.mjs (no browser, no DOM, no parser
+// dependency) and pin the contract.
+import { VARIANTS } from "../lib/paths.mjs";
+import { isFile, lineAt, readText } from "../lib/source.mjs";
+import {
+  attributeValue,
+  buildTree,
+  descendants,
+  findById,
+  hasAttribute,
+  tokenizeHtml,
+  walk,
+} from "../lib/html.mjs";
+
+// Chrome ships popup.html + sidepanel.html (the side panel is a redirect page);
+// Firefox reuses popup.html for both the popup and the sidebar, so it has no
+// sidepanel.html by design (see VARIANT_ONLY_FILES in lib/paths.mjs). popup.js is
+// the script that owns `$()`.
+const REQUIRED_PAGES = {
+  chrome: ["popup.html", "sidepanel.html"],
+  firefox: ["popup.html"],
+};
+const SCRIPT = "popup.js";
+
+// The ids the "new task" form is built from. popup.js moves #new-priority
+// (#new-priority).after(datepicker root), reads the 7 fields on submit and the
+// toggles flip classes on #add-form, so all of them must be inside the form.
+// #add-form is listed with them: the set is exact, so a new id in the markup
+// forces a deliberate update here instead of sliding in unreviewed.
+const ADD_FORM_IDS = [
+  "add-form",
+  "new-text",
+  "details-toggle",
+  "note-toggle",
+  "new-note",
+  "add-row",
+  "new-priority",
+  "add-btn",
+];
+
+// Toggle buttons: popup.js calls setAttribute("aria-expanded", ...) on each and
+// points aria-controls at the panel it expands.
+const TOGGLES = [
+  ["new-task-toggle", "add-panel"],
+  ["details-toggle", "add-row"],
+  ["note-toggle", "new-note"],
+];
+
+function loadPage(rel) {
+  const text = readText(rel);
+  const tokenized = tokenizeHtml(text);
+  const tree = buildTree(tokenized.tags);
+  return { rel, text, tree, problems: [...tokenized.problems, ...tree.problems] };
+}
+
+// id -> [{ node, line }], in document order.
+function indexIds(page) {
+  const ids = new Map();
+  walk(page.tree.root, (node) => {
+    if (node === page.tree.root) return;
+    const id = attributeValue(node, "id");
+    if (id === null) return;
+    if (!ids.has(id)) ids.set(id, []);
+    ids.get(id).push({ node, line: lineAt(page.text, node.start) });
+  });
+  return ids;
+}
+
+function describe(node, page) {
+  return `${page.rel}:${lineAt(page.text, node.start)}: <${node.name}>`;
+}
+
+function structureProblems(pages) {
+  const problems = [];
+  for (const page of pages) {
+    for (const problem of page.problems) {
+      problems.push(`${page.rel}:${lineAt(page.text, problem.index)}: ${problem.message}`);
+    }
+  }
+  return problems;
+}
+
+export function register(suite) {
+  // Self-test: the tokeniser is the only reason the checks above are trustworthy.
+  suite.test("markup: tokeniser is quote-aware and ignores commented-out markup", () => {
+    const source = [
+      '<div id="a" title="x > y">',
+      "<!-- <button id=\"ghost\" onclick=\"evil()\"> -->",
+      '<input id="b" value="unquoted>">',
+      "</div>",
+    ].join("\n");
+    const { tags, problems } = tokenizeHtml(source);
+    const tree = buildTree(tags);
+    const found = new Map(["a", "b", "ghost"].map((id) => [id, findById(tree.root, id).length]));
+    const problemsFound = [...problems, ...tree.problems];
+    if (problemsFound.length) throw new Error(`unexpected tokeniser problems: ${JSON.stringify(problemsFound)}`);
+    if (found.get("a") !== 1) throw new Error(`id "a" must be found once, found ${found.get("a")} (the ">" in title="x > y" broke the tag)`);
+    if (found.get("b") !== 1) throw new Error(`id "b" must be found once, found ${found.get("b")}`);
+    if (found.get("ghost") !== 0) throw new Error("commented-out markup must not be tokenised (found id \"ghost\")");
+    const a = findById(tree.root, "a")[0];
+    if (attributeValue(a, "title") !== "x > y") throw new Error(`title attribute was truncated: ${JSON.stringify(attributeValue(a, "title"))}`);
+  });
+
+  for (const variant of VARIANTS) {
+    const expectedPages = REQUIRED_PAGES[variant.id];
+    const pages = expectedPages
+      .map((name) => `${variant.dir}/${name}`)
+      .filter(isFile)
+      .map(loadPage);
+    const script = `${variant.dir}/${SCRIPT}`;
+
+    suite.test(`markup[${variant.id}]: the packaged pages tokenise cleanly`, () => {
+      if (pages.length !== expectedPages.length) {
+        const found = pages.map((page) => page.rel.split("/").pop()).join(", ") || "none";
+        throw new Error(`expected ${expectedPages.length} page(s) in ${variant.dir} (${expectedPages.join(", ")}), found ${pages.length} (${found})`);
+      }
+      const problems = structureProblems(pages);
+      if (problems.length) throw new Error(problems.join("\n"));
+    });
+
+    suite.test(`markup[${variant.id}]: every $("#id") in popup.js exists exactly once in popup.html`, () => {
+      const js = readText(script);
+      // The check below is only meaningful if `$` really is getElementById.
+      if (!/\bconst\s+\$\s*=\s*\(\s*\w+\s*\)\s*=>\s*document\s*\.\s*getElementById\s*\(/.test(js)) {
+        throw new Error(`${script}: cannot find "const $ = (...) => document.getElementById(...)"; revisit this check before changing the helper`);
+      }
+      const popup = pages.find((page) => page.rel.endsWith("/popup.html"));
+      if (!popup) throw new Error(`popup.html is missing from ${variant.dir}`);
+      const ids = indexIds(popup);
+      const refs = new Map();
+      const re = /\$\s*\(\s*(["'])([^"'`]+)\1\s*\)/g;
+      let match;
+      while ((match = re.exec(js))) {
+        if (!refs.has(match[2])) refs.set(match[2], lineAt(js, match.index));
+      }
+      if (!refs.size) throw new Error(`${script}: no $("<id>") reference found; the extraction pattern is stale`);
+      const problems = [];
+      for (const [id, line] of refs) {
+        const hits = ids.get(id) || [];
+        if (hits.length === 0) {
+          problems.push(`${script}:${line}: $("${id}") has no matching id in ${popup.rel} (null element, dead handler)`);
+        } else if (hits.length > 1) {
+          problems.push(`${popup.rel}:${hits.map((hit) => hit.line).join(", ")}: id "${id}" is defined ${hits.length} times, so $("${id}") only sees the first one`);
+        }
+      }
+      if (problems.length) throw new Error(problems.join("\n"));
+    });
+
+    suite.test(`markup[${variant.id}]: no duplicate id and every aria-* reference resolves`, () => {
+      const problems = [];
+      for (const page of pages) {
+        const ids = indexIds(page);
+        for (const [id, hits] of ids) {
+          if (hits.length > 1) {
+            problems.push(`${page.rel}:${hits.map((hit) => hit.line).join(", ")}: id "${id}" is defined ${hits.length} times`);
+          }
+        }
+        const refs = [];
+        walk(page.tree.root, (node) => {
+          if (node === page.tree.root) return;
+          for (const name of ["aria-controls", "aria-labelledby", "aria-describedby", "aria-owns"]) {
+            const value = attributeValue(node, name);
+            if (value === null) continue;
+            for (const target of value.split(/\s+/).filter(Boolean)) refs.push({ node, name, target });
+          }
+        });
+        for (const ref of refs) {
+          if (!ids.has(ref.target)) {
+            problems.push(`${page.rel}:${lineAt(page.text, ref.node.start)}: ${ref.name}="${ref.target}" points at an id that does not exist`);
+          }
+        }
+      }
+      if (problems.length) throw new Error(problems.join("\n"));
+    });
+
+    suite.test(`markup[${variant.id}]: the add form starts collapsed and keeps its required structure`, () => {
+      const popup = pages.find((page) => page.rel.endsWith("/popup.html"));
+      if (!popup) throw new Error(`popup.html is missing from ${variant.dir}`);
+      const problems = [];
+
+      const panel = findById(popup.tree.root, "add-panel")[0];
+      if (!panel) {
+        problems.push(`${popup.rel}: #add-panel is missing, so $("add-panel") is null and the popup dies on load`);
+      } else {
+        if (!hasAttribute(panel, "hidden")) {
+          problems.push(`${describe(panel, popup)}: #add-panel must start hidden (popup.js opens it on the header + and would otherwise show it open)`);
+        }
+      }
+
+      const row = findById(popup.tree.root, "add-row")[0];
+      const priority = findById(popup.tree.root, "new-priority")[0];
+      if (!row) {
+        problems.push(`${popup.rel}: #add-row is missing`);
+      }
+      if (!priority) {
+        problems.push(`${popup.rel}: #new-priority is missing, so $("new-priority").after(...) throws`);
+      } else if (row && priority.parent !== row) {
+        // A wrapper would keep `$("new-priority")` alive but break the layout
+        // contract: popup.js inserts the datepicker right after the <select>.
+        problems.push(`${describe(priority, popup)}: #new-priority must be a direct child of #add-row (parent is <${priority.parent ? priority.parent.name : "none"}>)`);
+      }
+
+      const form = findById(popup.tree.root, "add-form")[0];
+      if (!form) {
+        problems.push(`${popup.rel}: #add-form is missing`);
+      } else {
+        const present = new Set([attributeValue(form, "id")]);
+        for (const node of descendants(form)) {
+          const id = attributeValue(node, "id");
+          if (id !== null) present.add(id);
+        }
+        for (const id of ADD_FORM_IDS) {
+          if (!present.has(id)) problems.push(`${describe(form, popup)}: #add-form subtree is missing #${id}`);
+        }
+        for (const id of present) {
+          if (!ADD_FORM_IDS.includes(id)) {
+            problems.push(`${describe(form, popup)}: #add-form subtree contains an unexpected id "#${id}" (update ADD_FORM_IDS in checks/markup.mjs if intended)`);
+          }
+        }
+      }
+
+      if (problems.length) throw new Error(problems.join("\n"));
+    });
+
+    suite.test(`markup[${variant.id}]: the panel toggles keep their aria-expanded/aria-controls contract`, () => {
+      const popup = pages.find((page) => page.rel.endsWith("/popup.html"));
+      if (!popup) throw new Error(`popup.html is missing from ${variant.dir}`);
+      const problems = [];
+      for (const [toggleId, panelId] of TOGGLES) {
+        const toggle = findById(popup.tree.root, toggleId)[0];
+        if (!toggle) { problems.push(`${popup.rel}: #${toggleId} is missing`); continue; }
+        const expanded = attributeValue(toggle, "aria-expanded");
+        const controls = attributeValue(toggle, "aria-controls");
+        if (expanded === null) problems.push(`${describe(toggle, popup)}: #${toggleId} has no aria-expanded (popup.js updates it on every toggle)`);
+        else if (expanded !== "false") problems.push(`${describe(toggle, popup)}: #${toggleId} must start with aria-expanded="false" (found "${expanded}")`);
+        if (controls !== panelId) problems.push(`${describe(toggle, popup)}: #${toggleId} must have aria-controls="${panelId}" (found ${controls === null ? "none" : `"${controls}"`})`);
+      }
+      if (problems.length) throw new Error(problems.join("\n"));
+    });
+  }
+}
