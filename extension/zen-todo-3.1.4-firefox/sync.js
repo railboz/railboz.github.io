@@ -200,10 +200,11 @@ function timeoutSignal(ms) {
     return (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") ? AbortSignal.timeout(ms) : undefined;
   } catch (e) { return undefined; }
 }
-function bfetch(url, opts) {
+function withTimeout(opts) {
   const o = opts || {};
-  const signal = o.signal || timeoutSignal(FETCH_TIMEOUT_MS);
-  return signal ? fetch(url, { ...o, signal }) : fetch(url, o);
+  if (o.signal) return o;
+  const signal = timeoutSignal(FETCH_TIMEOUT_MS);
+  return signal ? { ...o, signal } : o;
 }
 
 // Échec transitoire : seul un refus vérifié (status 401/403 renvoyé par userinfo) est compté, puis
@@ -271,7 +272,7 @@ Sync.account = async () => {
 // { email, status } ; status = 0 quand la requête n'a pas abouti (réseau, délai dépassé).
 async function userinfo(token) {
   try {
-    const r = await bfetch(SYNC_API + "/oauth2/v3/userinfo", { headers: { Authorization: "Bearer " + token } });
+    const r = await fetch(SYNC_API + "/oauth2/v3/userinfo", withTimeout({ headers: { Authorization: "Bearer " + token } }));
     if (!r.ok) return { email: "", status: Number(r.status) || 0 };
     const j = await r.json().catch(() => null);
     return { email: j && typeof j.email === "string" ? cleanText(j.email, 80) : "", status: Number(r.status) || 0 };
@@ -329,7 +330,7 @@ Sync.signOut = async () => {
   const { gToken } = await api.storage.local.get({ gToken: null });
   let revoked = true;
   if (gToken && typeof gToken.token === "string") {
-    try { const r = await bfetch("https://oauth2.googleapis.com/revoke?token=" + encodeURIComponent(gToken.token), { method: "POST" }); revoked = !!(r && r.ok); }
+    try { const r = await fetch("https://oauth2.googleapis.com/revoke?token=" + encodeURIComponent(gToken.token), withTimeout({ method: "POST" })); revoked = !!(r && r.ok); }
     catch (e) { revoked = false; }
   }
   await api.storage.local.remove(["gToken", "gAccount", "lastSync", "lastSyncSig", "lastAttempt", "syncState", "syncTransientFails", "gFileId"]);
@@ -358,7 +359,7 @@ async function apiErrorDetail(r) {
 async function gfetch(url, opts = {}) {
   const tk = await getToken(false);
   if (!tk) throw new Error("noauth");
-  const call = (token) => bfetch(url, { ...opts, cache: "no-store", headers: { ...(opts.headers || {}), Authorization: "Bearer " + token } });
+  const call = (token) => fetch(url, withTimeout({ ...opts, cache: "no-store", headers: { ...(opts.headers || {}), Authorization: "Bearer " + token } }));
   let r = await call(tk);
   if (r.status === 401 || r.status === 403) {
     // 403 : seul un refus de portée (reason=insufficientPermissions) est un problème de jeton ; les
@@ -798,20 +799,16 @@ Sync.probe = async () => {
     const meta = { name: "zen-todo-probe.json", parents: ["appDataFolder"] };
     const body = "--" + b + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + JSON.stringify(meta) +
       "\r\n--" + b + "\r\nContent-Type: application/json\r\n\r\n" + JSON.stringify({ probe: Date.now() }) + "\r\n--" + b + "--";
-    const cr = await bfetch(SYNC_API + "/upload/drive/v3/files?uploadType=multipart&fields=id",
-      { method: "POST", cache: "no-store", headers: { Authorization: "Bearer " + tk, "Content-Type": "multipart/related; boundary=" + b }, body });
+    const cr = await fetch(SYNC_API + "/upload/drive/v3/files?uploadType=multipart&fields=id", withTimeout({ method: "POST", cache: "no-store", headers: { Authorization: "Bearer " + tk, "Content-Type": "multipart/related; boundary=" + b }, body }));
     out.create = cr.ok ? "ok" : "http:" + cr.status;
     if (!cr.ok) { out.detail = await cr.text().then(t => t.slice(0, 300)).catch(() => ""); console.log("[Zen Todo][probe]", out); return out; }
     const id = (await cr.json()).id;
-    const pr = await bfetch(SYNC_API + "/upload/drive/v3/files/" + encodeURIComponent(id) + "?uploadType=media",
-      { method: "PATCH", cache: "no-store", headers: { Authorization: "Bearer " + tk, "Content-Type": "application/json" }, body: JSON.stringify({ probe: 2 }) });
+    const pr = await fetch(SYNC_API + "/upload/drive/v3/files/" + encodeURIComponent(id) + "?uploadType=media", withTimeout({ method: "PATCH", cache: "no-store", headers: { Authorization: "Bearer " + tk, "Content-Type": "application/json" }, body: JSON.stringify({ probe: 2 }) }));
     out.update = pr.ok ? "ok" : "http:" + pr.status;
     if (!pr.ok) out.detail = await pr.text().then(t => t.slice(0, 300)).catch(() => "");
-    const gr = await bfetch(SYNC_API + "/drive/v3/files/" + encodeURIComponent(id) + "?alt=media",
-      { cache: "no-store", headers: { Authorization: "Bearer " + tk } });
+    const gr = await fetch(SYNC_API + "/drive/v3/files/" + encodeURIComponent(id) + "?alt=media", withTimeout({ cache: "no-store", headers: { Authorization: "Bearer " + tk } }));
     out.readBack = gr.ok ? (await gr.text()) : "http:" + gr.status;
-    const dr = await bfetch(SYNC_API + "/drive/v3/files/" + encodeURIComponent(id),
-      { method: "DELETE", cache: "no-store", headers: { Authorization: "Bearer " + tk } });
+    const dr = await fetch(SYNC_API + "/drive/v3/files/" + encodeURIComponent(id), withTimeout({ method: "DELETE", cache: "no-store", headers: { Authorization: "Bearer " + tk } }));
     out.delete = (dr.ok || dr.status === 204) ? "ok" : "http:" + dr.status;
   } catch (e) { out.erreur = String((e && e.message) || e); }
   console.log("[Zen Todo][probe]", out);
