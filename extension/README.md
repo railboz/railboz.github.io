@@ -71,7 +71,7 @@ Depuis la racine du dépôt :
 node tools/tests/run.mjs
 ```
 
-91 contrôles, zéro dépendance, pas de navigateur. Le harnais lit les deux variantes sans jamais les
+Les contrôles de `node tools/tests/run.mjs` (sans dépendance) doivent tous passer ; pas de navigateur. Le harnais lit les deux variantes sans jamais les
 modifier : syntaxe, absence de puits XSS, contrat manifeste/CSP, dérive Firefox/Chrome, tests unitaires de
 `util.js`, `i18n.js` et `datepicker.js` dans une `vm`. Aucune CI n'existe : la suite se lance localement.
 
