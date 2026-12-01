@@ -214,7 +214,9 @@ async function addFromSelection(sel) {
     id: newId(),
     text, priority: prio, repeat: "none", due: null, time: "09:00", remind: "none", done: false, updatedAt: Date.now()
   });
-  await api.storage.local.set({ tasks: s.tasks });
+  // Même discipline que le popup : toute écriture de données incrémente syncRev (relu par sync.js).
+  const { syncRev } = await api.storage.local.get({ syncRev: 0 });
+  await api.storage.local.set({ tasks: s.tasks, syncRev: (Number(syncRev) || 0) + 1 });
   Sync.markDirty();
   api.notifications.create("added", {
     type: "basic", iconUrl: api.runtime.getURL("icons/icon-96.png"), title: "Zen Todo", message: t("menuAdded", { t: text })
