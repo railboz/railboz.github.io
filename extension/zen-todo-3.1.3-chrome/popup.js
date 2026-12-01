@@ -667,7 +667,11 @@ function closeAddPanel(toToggle) {
 function focusAddEntry() { (IS_ANDROID ? $("new-text") : addToggle).focus(); }
 addToggle.addEventListener("click", () => { if (addPanel.hidden) openAddPanel(); else closeAddPanel(false); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !addPanel.hidden) closeAddPanel(true); });
-document.addEventListener("mousedown", (e) => {
+// Fermeture au clic extérieur, en phase « click » et non « mousedown » : replier le panneau au
+// mousedown déplace la liste sous le curseur avant le mouseup, le navigateur émet alors le clic
+// sur l'ancêtre commun (#list), et l'action visée (recherche, tri, ✓, ✏, 🗑) est perdue : il
+// fallait cliquer deux fois. En phase click, les positions sont stables pendant tout le geste.
+document.addEventListener("click", (e) => {
   if (addPanel.hidden) return;
   if (addToggle.contains(e.target) || addPanel.contains(e.target)) return;
   closeAddPanel(false);   // clic à l'extérieur : on ferme sans voler le focus
