@@ -4,7 +4,7 @@
 // lib/manifest-rules.mjs, never against "whatever the manifest says": a manifest
 // edit that widens the policy or adds a capability must fail here.
 import { VARIANTS } from "../lib/paths.mjs";
-import { isFile, lineOf, parseAllowList, readText } from "../lib/source.mjs";
+import { isFile, keyLine, lineOf, parseAllowList, readText } from "../lib/source.mjs";
 import {
   API_PERMISSIONS,
   EXPECTED_CSP_TEXT,
@@ -100,13 +100,13 @@ export function register(suite) {
     const { rel, text, json } = manifests.get(variant.id);
 
     suite.test(`manifest[${variant.id}]: valid MV3 manifest`, () => {
-      if (json.manifest_version !== 3) throw new Error(`${rel}:1: manifest_version must be 3`);
-      if (typeof json.name !== "string" || !json.name.trim()) throw new Error(`${rel}:1: name is missing`);
+      if (json.manifest_version !== 3) throw new Error(`${rel}:${keyLine(text, "manifest_version")}: manifest_version must be 3`);
+      if (typeof json.name !== "string" || !json.name.trim()) throw new Error(`${rel}:${keyLine(text, "name")}: name is missing`);
     });
 
     suite.test(`manifest[${variant.id}]: content_security_policy present without unsafe-eval`, () => {
       const csp = json.content_security_policy;
-      const cspLine = lineOf(text, '"content_security_policy"') || 1;
+      const cspLine = keyLine(text, "content_security_policy") || 1;
       if (!csp) throw new Error(`${rel}:${cspLine}: content_security_policy is missing`);
 
       const policy = extensionPolicy(csp);
@@ -133,7 +133,7 @@ export function register(suite) {
     // A CSP that merely "parses" is not enough: any added source (an exfil host in
     // connect-src, a CDN in script-src) or any dropped directive must fail.
     suite.test(`manifest[${variant.id}]: content_security_policy matches the expected policy exactly`, () => {
-      const cspLine = lineOf(text, '"content_security_policy"') || 1;
+      const cspLine = keyLine(text, "content_security_policy") || 1;
       const policy = extensionPolicy(json.content_security_policy);
       if (policy === null) throw new Error(`${rel}:${cspLine}: content_security_policy is missing`);
       const problems = cspDiff(policy).map((problem) => `${rel}:${cspLine}: ${problem}`);
@@ -163,12 +163,12 @@ export function register(suite) {
 
       const permissions = json.permissions;
       if (!Array.isArray(permissions)) {
-        problems.push(`${rel}:${lineOf(text, '"permissions"') || 1}: permissions must be an array`);
+        problems.push(`${rel}:${keyLine(text, "permissions") || 1}: permissions must be an array`);
       } else {
         const seen = new Set();
         for (const name of permissions) {
           if (typeof name !== "string" || !name.trim()) {
-            problems.push(`${rel}:${lineOf(text, '"permissions"') || 1}: permission entry is not a non-empty string`);
+            problems.push(`${rel}:${keyLine(text, "permissions") || 1}: permission entry is not a non-empty string`);
             continue;
           }
           const line = entryLine(text, name);
@@ -212,7 +212,7 @@ export function register(suite) {
     // Exact hosts only. A wildcard such as https://*.googleapis.com/* silently
     // authorises every Google API project, not just the two endpoints in use.
     suite.test(`manifest[${variant.id}]: host permissions are the exact documented patterns`, () => {
-      const cspLine = lineOf(text, '"host_permissions"') || 1;
+      const cspLine = keyLine(text, "host_permissions") || 1;
       const entries = json.host_permissions;
       if (!Array.isArray(entries)) {
         throw new Error(`${rel}:${cspLine}: host_permissions must be an array`);
@@ -248,7 +248,7 @@ export function register(suite) {
     suite.test(`manifest[${variant.id}]: no update_url`, () => {
       const where = findKey(json, "update_url");
       if (where) {
-        throw new Error(`${rel}:${lineOf(text, '"update_url"') || 1}: update_url is not allowed (${where}); updates must stay store-managed`);
+        throw new Error(`${rel}:${keyLine(text, "update_url") || 1}: update_url is not allowed (${where}); updates must stay store-managed`);
       }
     });
 
@@ -282,14 +282,39 @@ export function register(suite) {
       const problems = [];
       for (const [path, entries] of groups) {
         if (entries.length < 2) continue;
-        if (allow.some((entry) => entry.re.test(path))) continue;
+        // Justified per (path, label) pair: an allow-list entry matching the path
+        // alone silently accepted every future duplicate reference to that file.
+        const uncovered = entries.filter((entry) => !allow.some((rule) => rule.re.test(`${path} ${entry.label}`)));
+        if (!uncovered.length) continue;
         const line = lineOf(text, JSON.stringify(path)) || 1;
         const labels = entries.map((entry) => entry.label).join(", ");
-        problems.push(`${rel}:${line}: "${path}" is referenced ${entries.length} times (${labels})`);
+        problems.push(`${rel}:${line}: "${path}" is referenced ${entries.length} times (${labels}); ${uncovered.length} reference(s) are not justified`);
+        for (const entry of uncovered) {
+          problems.push(`  ${rel}:${line}: no ${DUP_ALLOWLIST} entry matches "${path} ${entry.label}"`);
+        }
       }
       if (problems.length) throw new Error(problems.join("\n"));
     });
   }
+
+  // L7 guard: a failure message must point at the key, not at line 1. The only
+  // way to keep that honest is to assert it on the real manifests.
+  suite.test("manifest: failure messages point at the offending key's line", () => {
+    const keys = ["manifest_version", "name", "version", "permissions", "host_permissions", "content_security_policy"];
+    const problems = [];
+    for (const variant of VARIANTS) {
+      const { rel, text } = manifests.get(variant.id);
+      const lines = text.split("\n");
+      for (const key of keys) {
+        const line = keyLine(text, key);
+        const found = lines[line - 1] || "";
+        if (!found.includes(`"${key}"`)) {
+          problems.push(`${rel}:${line}: keyLine("${key}") points at "${found.trim().slice(0, 60)}", which is not the key`);
+        }
+      }
+    }
+    if (problems.length) throw new Error(problems.join("\n"));
+  });
 
   // Both packages run the same code, so a policy divergence is either a mistake or
   // an unreviewed exception: the strings must be identical.
@@ -363,7 +388,7 @@ export function register(suite) {
     const problems = [];
     for (const variant of VARIANTS) {
       const { rel, text, json } = manifests.get(variant.id);
-      const line = lineOf(text, '"version"') || 1;
+      const line = keyLine(text, "version") || 1;
       if (typeof json.version !== "string" || !SEMVER.test(json.version)) {
         problems.push(`${rel}:${line}: version "${json.version}" is not valid semver`);
       }
