@@ -5,7 +5,7 @@ body { min-height: 200px; }
 header { display: flex; align-items: center; gap: 12px; }
 .titles { flex: 1; min-width: 0; }
 h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -.01em; }
-.sub { color: var(--soft); font-size: 12px; margin-top: 2px; }
+.sub { color: var(--soft); font-size: 12px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .counter { display: flex; flex-direction: column; align-items: center; min-width: 70px; padding: 6px 10px;
   background: var(--panel); border: 1px solid var(--panel-b); border-radius: 14px; }
 .counter b { font-size: 21px; color: var(--med); line-height: 1.1; }
@@ -13,6 +13,19 @@ h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -.01em; }
 .icon-btn { width: 38px; height: 38px; display: grid; place-items: center; background: var(--panel);
   border: 1px solid var(--panel-b); border-radius: 12px; color: var(--soft); }
 .icon-btn:hover { background: rgba(139,123,255,.18); }
+
+/* --- v3.1.12 : « nouvelle tâche » repliée derrière un bouton + dans l'en-tête --- */
+.new-btn { flex: none; color: var(--accent-text); border-radius: 50%; }
+.new-btn:hover { background: var(--accent-tint); color: var(--text); }
+.new-btn .ico-plus { transition: transform .3s var(--spring); }
+.new-btn[aria-expanded="true"] { background: var(--accent-fill); color: #fff; }
+.new-btn[aria-expanded="true"] .ico-plus { transform: rotate(45deg); }
+#add-panel { min-width: 0; }
+#add-panel:not([hidden]) > .card { animation: popIn .18s var(--ease); }
+html.android .new-btn { display: none; }
+html.android #add-panel { display: block; }
+html.android #add-panel[hidden] { display: block !important; }   /* le formulaire reste en ligne sur Android, même avant l'init JS */
+
 
 .card { background: var(--panel); border: 1px solid var(--panel-b); border-radius: 18px; padding: 12px;
   display: flex; flex-direction: column; gap: 10px; }
