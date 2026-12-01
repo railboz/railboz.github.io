@@ -1,6 +1,6 @@
 # Zen Todo — carte du code de l'extension
 
-Version 3.1.11. Extension WebExtension MV3 en JavaScript simple : pas de build, pas de npm, pas de
+Version 3.1.12. Extension WebExtension MV3 en JavaScript simple : pas de build, pas de npm, pas de
 dépendance. Les deux variantes se chargent telles quelles.
 
 ## Deux dossiers, un même code
@@ -79,7 +79,7 @@ modifier : syntaxe, absence de puits XSS, contrat manifeste/CSP, dérive Firefox
 
 ```sh
 cd extension
-powershell -ExecutionPolicy Bypass -File .\make-zips.ps1 -Version "3.1.11"
+powershell -ExecutionPolicy Bypass -File .\make-zips.ps1 -Version "3.1.12"
 ```
 
 15 fichiers par zip, `manifest.json` à la racine. Le zip Firefox exclut `sync-code.ps1` et `SYNC.md` ; le

@@ -2,7 +2,7 @@
 
 Site public (GitHub Pages) et code source de l'extension de gestion de tâches Zen Todo pour Firefox.
 
-Version 3.1.11 · [addons.mozilla.org/firefox/addon/zen-todo](https://addons.mozilla.org/firefox/addon/zen-todo/) · licence MIT (`extension/LICENSE`)
+Version 3.1.12 · [addons.mozilla.org/firefox/addon/zen-todo](https://addons.mozilla.org/firefox/addon/zen-todo/) · licence MIT (`extension/LICENSE`)
 
 ## Ce que contient ce dépôt
 
@@ -49,7 +49,7 @@ Détail : [privacy.html](privacy.html) et [`extension/zen-todo-3.1.4-firefox/SEC
 
 ```
 extension/
-  zen-todo-3.1.4-firefox/   variante Firefox (nom de dossier historique, version réelle 3.1.11)
+  zen-todo-3.1.4-firefox/   variante Firefox (nom de dossier historique, version réelle 3.1.12)
   zen-todo-3.1.3-chrome/    variante Chrome/Opera (service worker, side_panel)
   make-zips.ps1             paquetage des deux zips
   LICENSE                   MIT
