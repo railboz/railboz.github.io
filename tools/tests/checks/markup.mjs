@@ -190,7 +190,7 @@ export function register(suite) {
         problems.push(`${popup.rel}: #add-panel is missing, so $("add-panel") is null and the popup dies on load`);
       } else {
         if (!hasAttribute(panel, "hidden")) {
-          problems.push(`${describe(panel, popup)}: #add-panel must start hidden (popup.js opens it on the header + and would otherwise show it open)`);
+          problems.push(`${describe(panel, popup)}: #add-panel must start hidden (popup.js opens it on the + and would otherwise show it open)`);
         }
       }
 
@@ -241,6 +241,90 @@ export function register(suite) {
         if (expanded === null) problems.push(`${describe(toggle, popup)}: #${toggleId} has no aria-expanded (popup.js updates it on every toggle)`);
         else if (expanded !== "false") problems.push(`${describe(toggle, popup)}: #${toggleId} must start with aria-expanded="false" (found "${expanded}")`);
         if (controls !== panelId) problems.push(`${describe(toggle, popup)}: #${toggleId} must have aria-controls="${panelId}" (found ${controls === null ? "none" : `"${controls}"`})`);
+      }
+      if (problems.length) throw new Error(problems.join("\n"));
+    });
+
+    // v3.1.13: the "+" used to sit in <header>; it now lives in .add-bar, directly under the
+    // sort dropdown, so #add-panel (the next sibling) opens right below the button.
+    suite.test(`markup[${variant.id}]: the new-task + sits in .add-bar between .toolbar and #add-panel`, () => {
+      const popup = pages.find((page) => page.rel.endsWith("/popup.html"));
+      if (!popup) throw new Error(`popup.html is missing from ${variant.dir}`);
+      const problems = [];
+      const classes = (node) => (attributeValue(node, "class") || "").split(/\s+/).filter(Boolean);
+      const hasClass = (node, name) => classes(node).includes(name);
+      const ancestorWithClass = (node, name) => {
+        for (let parent = node.parent; parent; parent = parent.parent) if (hasClass(parent, name)) return parent;
+        return null;
+      };
+      const byClass = (name) => {
+        const found = [];
+        walk(popup.tree.root, (node) => { if (node !== popup.tree.root && hasClass(node, name)) found.push(node); });
+        return found;
+      };
+
+      const toggle = findById(popup.tree.root, "new-task-toggle")[0];
+      const toolbar = byClass("toolbar");
+      const panel = findById(popup.tree.root, "add-panel")[0];
+      const bar = byClass("add-bar");
+      const sort = findById(popup.tree.root, "sort-select")[0];
+
+      if (!toggle) {
+        problems.push(`${popup.rel}: #new-task-toggle is missing (popup.js binds it to open #add-panel)`);
+      } else {
+        if (ancestorWithClass(toggle, "header")) {
+          problems.push(`${describe(toggle, popup)}: #new-task-toggle must not be inside <header> any more (moved under the sort dropdown in v3.1.13)`);
+        }
+        if (!toggle.parent || !hasClass(toggle.parent, "add-bar")) {
+          problems.push(`${describe(toggle, popup)}: #new-task-toggle must be a direct child of .add-bar (parent is <${toggle.parent ? toggle.parent.name : "none"}>)`);
+        }
+      }
+      if (bar.length !== 1) problems.push(`${popup.rel}: expected exactly one .add-bar, found ${bar.length}`);
+      if (toolbar.length !== 1) problems.push(`${popup.rel}: expected exactly one .toolbar, found ${toolbar.length}`);
+      if (!panel) problems.push(`${popup.rel}: #add-panel is missing`);
+      if (!sort) {
+        problems.push(`${popup.rel}: #sort-select is missing`);
+      } else if (!ancestorWithClass(sort, "toolbar")) {
+        problems.push(`${describe(sort, popup)}: #sort-select must stay inside .toolbar`);
+      }
+      if (bar.length === 1 && toolbar.length === 1 && panel) {
+        if (bar[0].start < toolbar[0].start) {
+          problems.push(`${popup.rel}: .add-bar must come after .toolbar (so the + sits under the sort dropdown)`);
+        }
+        if (bar[0].start > panel.start) {
+          problems.push(`${popup.rel}: .add-bar must come before #add-panel (the panel opens directly under the +)`);
+        }
+      }
+      if (toggle && sort && sort.start > toggle.start) {
+        problems.push(`${popup.rel}: #new-task-toggle must be after #sort-select in the document`);
+      }
+      if (problems.length) throw new Error(problems.join("\n"));
+    });
+
+    // The purple tint is a design requirement, not a taste: pin it at the source so a later
+    // theme change cannot silently bring back the old dark --surface-2 pill.
+    suite.test(`markup[${variant.id}]: the new-task + is tinted with the accent variable`, () => {
+      const css = ["popup.css", "theme-modern.css"].map((name) => readText(`${variant.dir}/${name}`)).join("\n");
+      const blocks = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({
+        selector: match[1].replace(/\/\*[\s\S]*?\*\//g, "").trim(),
+        body: match[2],
+      }));
+      const selectorHits = (name) => blocks.filter((block) => new RegExp(`\\.${name}\\b`).test(block.selector));
+      const problems = [];
+
+      const accent = selectorHits("new-btn").filter((block) => /background\s*:\s*var\(--accent-fill\)/.test(block.body));
+      if (!accent.length) {
+        problems.push(`${variant.dir}: no .new-btn rule sets "background: var(--accent-fill)" (the + must stay purple)`);
+      }
+      const dark = selectorHits("new-btn").filter((block) => /background\s*:\s*var\(--(?:surface-2|panel)\)/.test(block.body));
+      if (dark.length) {
+        problems.push(`${variant.dir}: .new-btn must not fall back on a dark surface (${dark.map((b) => b.selector).join(", ")})`);
+      }
+      if (!selectorHits("add-bar").some((block) => /display\s*:\s*flex/.test(block.body) && /justify-content\s*:\s*flex-end/.test(block.body))) {
+        problems.push(`${variant.dir}: .add-bar must be a right-aligned flex row (display:flex; justify-content:flex-end)`);
+      }
+      if (/html\.android\s+\.add-bar\s*\{[^}]*display\s*:\s*none/.test(css) === false) {
+        problems.push(`${variant.dir}: .add-bar must stay hidden on Android (html.android .add-bar { display: none })`);
       }
       if (problems.length) throw new Error(problems.join("\n"));
     });

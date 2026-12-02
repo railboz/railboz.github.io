@@ -14,14 +14,14 @@ h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -.01em; }
   border: 1px solid var(--panel-b); border-radius: 12px; color: var(--soft); }
 .icon-btn:hover { background: rgba(139,123,255,.18); }
 
-/* --- v3.1.12 : « nouvelle tâche » repliée derrière un bouton + dans l'en-tête --- */
-.new-btn { flex: none; color: var(--accent-text); border-radius: 50%; }
-.new-btn:hover { background: var(--accent-tint); color: var(--text); }
+/* --- v3.1.13 : « nouvelle tâche » sous le tri (accent : voir theme-modern.css) --- */
+.add-bar { display: flex; justify-content: flex-end; }
+.new-btn { flex: none; }
 .new-btn .ico-plus { transition: transform .3s var(--spring); }
-.new-btn[aria-expanded="true"] { background: var(--accent-fill); color: #fff; }
 .new-btn[aria-expanded="true"] .ico-plus { transform: rotate(45deg); }
 #add-panel { min-width: 0; }
 #add-panel:not([hidden]) > .card { animation: popIn .18s var(--ease); }
+html.android .add-bar { display: none; }
 html.android .new-btn { display: none; }
 html.android #add-panel { display: block; }
 html.android #add-panel[hidden] { display: block !important; }   /* le formulaire reste en ligne sur Android, même avant l'init JS */
