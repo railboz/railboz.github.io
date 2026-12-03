@@ -1575,6 +1575,9 @@ api.storage.local.get({ tasks: [], lang: null, defaultPriority: "medium", badge:
   tasks = normTasks(s.tasks); defaultPriority = PRIOS.includes(s.defaultPriority) ? s.defaultPriority : "medium";
   filter = FILTERS.includes(s.filter) ? s.filter : "all";
   projects = normProjects(s.projects);
+  // v3.1.13 : un lancement démarre toujours avec tous les projets repliés, même si `open` a été
+  // persisté (ou arrive par la synchro). Purement visuel : ni updatedAt ni écriture au stockage.
+  for (const p of projects) p.open = false;
   syncDel = readDel(s.del);
   setTs = Number(s.setTs) || 0;
   syncRev = Number(s.syncRev) || 0;   // miroir du compteur de révision : repris à la valeur commise avant toute écriture
