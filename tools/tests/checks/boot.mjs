@@ -128,6 +128,10 @@ export function register(suite) {
         `${rel}:${persist.line}: persistProjects must write projectData(projects)`);
       assert.ok(!/withRev\(\{\s*projects\s*\}\)/.test(stripJsComments(js)),
         `${rel}:${persist.line}: no raw projects list may reach withRev (open would leak into storage)`);
+      // The wipe backup is a real storage.local write too: a persisted `open` would come back
+      // on restore and contradict the session-only contract.
+      assert.match(stripJsComments(js), /backup:\s*\{\s*time:\s*Date\.now\(\),\s*tasks,\s*projects:\s*projectData\(projects\)\s*\}/,
+        `${rel}: the wipe backup must store projectData(projects) (open never reaches storage.local)`);
 
       // flip is display-only: v3.1.15 removed the persistProjects() call from it.
       const cleaned = stripJsComments(js);
@@ -171,8 +175,6 @@ export function register(suite) {
       const kept = inVmJson(ctx, `adoptProjects(${JSON.stringify(incoming)}, ${JSON.stringify(prev)})`);
       assert.deepEqual(kept.map((p) => [p.id, p.open]), [["p1", true], ["p2", false], ["p3", false]],
         "an external write may not open or close a project; unknown projects start collapsed");
-      const boot = inVmJson(ctx, `adoptProjects(${JSON.stringify(incoming)}, ${JSON.stringify(prev)}, true)`);
-      assert.deepEqual(boot.map((p) => p.open), [false, false, false], "closed=true forces every project collapsed");
 
       const cleaned = stripJsComments(js);
       assert.match(cleaned, /projects = adoptProjects\(ch\.projects\.newValue, projects\)/,
@@ -194,12 +196,29 @@ export function register(suite) {
       const convert = functionSource(js, "taskToProject", rel);
       assert.match(stripJsComments(convert.code), /open:\s*false/,
         `${rel}:${convert.line}: a project converted from a task must start collapsed`);
+      // The sub-task input does not exist on a collapsed project: the keyboard focus must go to
+      // the new project's toggle instead (and the dead sub-input target must be gone).
+      const convertCode = stripJsComments(convert.code);
+      assert.ok(!/focusSubFor/.test(convertCode),
+        `${rel}:${convert.line}: a conversion must not target the sub-task input (absent when collapsed)`);
+      const focusAt = convertCode.indexOf("focusProjectToggle(p.id)");
+      const renderAt = convertCode.indexOf("render();");
+      if (focusAt < 0 || renderAt < 0 || focusAt < renderAt) {
+        throw new Error(`${rel}:${convert.line}: the conversion must call focusProjectToggle(p.id) after render() so the toggle exists`);
+      }
       const submitStart = cleaned.indexOf('$("project-form").addEventListener("submit"');
       if (submitStart < 0) throw new Error(`${rel}: cannot find the project creation form handler`);
       const submitEnd = blockEnd(cleaned, cleaned.indexOf("{", submitStart));
       if (submitEnd < 0) throw new Error(`${rel}:${lineAt(js, submitStart)}: cannot match the braces of the project form handler`);
-      assert.match(js.slice(submitStart, submitEnd), /open:\s*false/,
+      const submit = js.slice(submitStart, submitEnd);
+      assert.match(submit, /open:\s*false/,
         `${rel}:${lineAt(js, submitStart)}: a newly created project must start collapsed`);
+      assert.ok(!/focusSubFor/.test(stripJsComments(submit)),
+        `${rel}:${lineAt(js, submitStart)}: the creation path must not target the absent sub-task input`);
+      // deleteSub keeps the valid focusSubFor use (its input is rendered).
+      const del = functionSource(js, "deleteSub", rel);
+      assert.match(stripJsComments(del.code), /focusSubFor = cur\.id/,
+        `${rel}:${del.line}: deleteSub must keep returning focus to the rendered sub-task input`);
       assert.ok(!/\bopen:\s*true\b/.test(cleaned),
         `${rel}: no project constructor may start expanded (open is a session flag, never a default)`);
     });

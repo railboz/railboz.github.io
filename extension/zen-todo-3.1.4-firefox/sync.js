@@ -574,8 +574,9 @@ function mergeItems(localList, remoteList, tombs) {
 }
 /* `open` est un état d'affichage du popup, pas une donnée : il ne part jamais vers le Drive et
    n'en revient jamais. On le retire des listes comparées et fusionnées (copies, sans mutation),
-   sinon `writePlan` verrait une différence permanente et la synchro rouvrirait les projets. */
-const stripProjectOpen = (list) => (Array.isArray(list) ? list : []).map(({ open, ...p }) => p);
+   sinon `writePlan` verrait une différence permanente et la synchro rouvrirait les projets.
+   Une entrée non-objet (document corrompu) est ignorée au lieu de faire échouer le destructuring. */
+const stripProjectOpen = (list) => (Array.isArray(list) ? list : []).filter(p => p && typeof p === "object").map(({ open, ...p }) => p);
 function mergeDocs(local, remote) {
   const del = mergeDel(local.del, remote ? normDel(remote.del) : { t: {}, p: {} });
   const rTasks = parseList(remote && remote.tasks, sanitizeTask, "x", 5000);
@@ -639,7 +640,9 @@ function canon(v) {
 }
 function canonicalDoc(d) {
   const byId = (list) => (Array.isArray(list) ? list.slice() : []).sort((a, b) => String(a && a.id).localeCompare(String(b && b.id)));
-  return JSON.stringify(canon({ v: d && d.v, tasks: byId(d && d.tasks), projects: byId(d && d.projects), del: (d && d.del) || {}, set: d && d.set }));
+  // `open` est un état d'affichage de session : un appareil 3.1.14 qui le persiste encore ne doit pas
+  // faire réexpédier le document à chaque cycle (même nettoyage que buildLocal/mergeDocs).
+  return JSON.stringify(canon({ v: d && d.v, tasks: byId(d && d.tasks), projects: byId(stripProjectOpen(d && d.projects)), del: (d && d.del) || {}, set: d && d.set }));
 }
 /* Empreinte du contenu local à pousser : comparaison exacte et insensible à l'ordre des listes et
    des clés (même discipline que canonicalDoc). L'anti-doublon s'appuie dessus : on ne saute un cycle

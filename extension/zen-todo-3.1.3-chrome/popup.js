@@ -813,9 +813,9 @@ async function taskToProject(task) {
   if (at < 0) return;
   tasks.splice(at, 1); projects.unshift(p);
   tombstone("t", task.id);
-  editingId = null; enterProj = p.id; focusSubFor = p.id;
+  editingId = null; enterProj = p.id;
   currentTab = "projects"; api.storage.local.set({ tab: currentTab });
-  persist(); persistProjects(); applyView(); render(); playSound("add");
+  persist(); persistProjects(); applyView(); render(); focusProjectToggle(p.id); playSound("add");
   showToast(t("toProjectDone"), () => {
     projects = projects.filter(x => x.id !== p.id); tombstone("p", p.id); untombstone("t", task.id); task.updatedAt = Date.now(); tasks.splice(Math.min(at, tasks.length), 0, task);
     currentTab = "tasks"; api.storage.local.set({ tab: currentTab });
@@ -834,12 +834,12 @@ function projPct(p) { return p.subs.length ? Math.round(p.subs.filter(s => s.don
 function projectData(list) { return list.map(({ open, ...p }) => p); }
 /* Reconstruit une liste venue de l'extérieur (stockage, synchro, sauvegarde) en gardant l'état de
    dépliage de la session par identifiant : une écriture externe ne peut ni ouvrir ni refermer un
-   projet. `closed` force tout à replié (démarrage). */
-function adoptProjects(list, prev, closed) {
+   projet. Le repli au démarrage est fait par popup.js, sur la liste déjà normalisée. */
+function adoptProjects(list, prev) {
   const wasOpen = new Map();
   for (const p of prev || []) wasOpen.set(p.id, !!p.open);
   const out = normProjects(list);
-  for (const p of out) p.open = !closed && wasOpen.get(p.id) === true;
+  for (const p of out) p.open = wasOpen.get(p.id) === true;
   return out;
 }
 
@@ -1155,7 +1155,7 @@ $("project-form").addEventListener("submit", (e) => {
   const v = $("new-project").value.trim();
   if (!v) { $("new-project").focus(); return; }
   const p = { id: newId(), name: v, color: PROJECT_COLORS[projects.length % PROJECT_COLORS.length], open: false, updatedAt: Date.now(), subs: [] };
-  projects.unshift(p); enterProj = p.id; focusSubFor = p.id;
+  projects.unshift(p); enterProj = p.id;
   $("new-project").value = "";
   persistProjects(); renderProjects(); playSound("add");
 });
@@ -1307,7 +1307,7 @@ function resetWipe() { wipeArmed = false; $("wipe").classList.remove("armed"); $
 $("wipe").addEventListener("click", () => {
   if (!wipeArmed) { wipeArmed = true; $("wipe").classList.add("armed"); $("wipe").textContent = t("confirmDelete"); return; }
   hideToast();   // une annulation de suppression ne doit pas ressusciter une tâche après l'effacement
-  if (tasks.length || projects.length) api.storage.local.set({ backup: { time: Date.now(), tasks, projects } }).then(() => renderSyncUI());   // filet de sécurité AVANT l'effacement
+  if (tasks.length || projects.length) api.storage.local.set({ backup: { time: Date.now(), tasks, projects: projectData(projects) } }).then(() => renderSyncUI());   // filet de sécurité AVANT l'effacement (sans `open`, état de session)
   const now = Date.now();
   tasks.forEach(x => { if (safeId(x.id)) syncDel.t[x.id] = now; });   // tout marquer supprimé : l'effacement se propage
   projects.forEach(p => { if (safeId(p.id)) syncDel.p[p.id] = now; });

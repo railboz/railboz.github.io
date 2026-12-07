@@ -173,6 +173,23 @@ export function register(suite) {
       assert.match(s.run("newId()"), /^[0-9a-z]{4,20}$/);
     });
 
+    suite.test(`util${tag}: project identity ignores the session-only open flag`, () => {
+      const s = boot(variant);
+      // A legacy project with no id must get the SAME id whether or not `open` was persisted:
+      // otherwise a 3.1.14 device and a 3.1.15 device each create their own duplicate.
+      const closed = s.runJson('sanitizeProject({name:"p", subs:[{text:"a"}]})');
+      const opened = s.runJson('sanitizeProject({name:"p", open:true, subs:[{text:"a"}]})');
+      assert.equal(opened.id, closed.id, "open must not seed the fallback id");
+      assert.equal(opened.open, true, "the data shape still carries open for the current session");
+      assert.equal(closed.open, false, "a missing open flag stays false");
+
+      // Two entries sharing an id and differing ONLY by open are still two distinct projects.
+      const dup = s.runJson('uniqueIds([{id:"a",name:"p",open:true},{id:"a",name:"p",open:false}], "p")');
+      assert.equal(dup.length, 2);
+      assert.ok(dup.every((x) => x.id !== "a"), "both duplicates must be renamed");
+      assert.notEqual(dup[0].id, dup[1].id, "the salt keeps them distinct even with identical content");
+    });
+
     suite.test(`util${tag}: sanitizeProject keeps valid projects and sanitizes subs`, () => {
       const s = boot(variant);
       const input = {

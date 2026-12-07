@@ -711,6 +711,34 @@ export function register(suite) {
     });
 
     /* ---- open : session-only project view state (v3.1.15) ---- */
+    check("open", "canonicalDoc ignores the session-only open flag and still detects real changes", () => {
+      const w = W();
+      const project = { id: "p1", name: "Projet", color: "#7c5cff", due: null, time: "09:00", remind: "none", updatedAt: 1000, subs: [] };
+      const doc = (projects) => ({ v: 1, tasks: [], projects, del: { t: {}, p: {} }, set: setBlock(0) });
+      const canonOf = (d) => w.run(`canonicalDoc(${JSON.stringify(d)})`);
+      assert.equal(canonOf(doc([{ ...project, open: true }])), canonOf(doc([{ ...project, open: false }])),
+        "a mixed fleet must compare equal whether or not `open` is persisted");
+      assert.notEqual(canonOf(doc([{ ...project, name: "Autre" }])), canonOf(doc([{ ...project }])),
+        "a real project change must still be detected");
+      const strip = w.runJson('stripProjectOpen([null, "x", 3, {id:"p", name:"n", open:true}])');
+      assert.deepEqual(strip, [{ id: "p", name: "n" }], "non-object entries are skipped, not destructured");
+    });
+
+    check("open", "a remote open flag from 3.1.14 does not re-upload the document every cycle", async () => {
+      const w = W();
+      await signedIn(w, { fileId: "f1" });
+      const project = { id: "p1", name: "Projet", color: "#7c5cff", due: null, time: "09:00", remind: "none", updatedAt: 1000, subs: [] };
+      // The other device still persists `open`; everything else matches the local state.
+      const remote = { v: 1, time: 1, tasks: [], projects: [{ ...project, open: true }], del: { t: {}, p: {} }, set: { ...setBlock(0), lang: null } };
+      addFile(w.drive, "f1", JSON.stringify(remote));
+      await w.seed({ projects: [project] });
+      w.resetRequests();
+      assert.equal(await w.syncNow(), "ok", "result");
+      const uploads = w.drive.requests.filter((q) => q.path.startsWith("/upload/"));
+      assert.deepEqual(uploads.map((q) => q.method), [], "an open-only remote difference must not trigger an upload");
+      assert.deepEqual(w.get("projects"), [project], "no open key is written back locally");
+    });
+
     check("open", "buildLocal/mergeDocs strip the session-only open flag; a sub change still merges", async () => {
       const w = W();
       await signedIn(w);
