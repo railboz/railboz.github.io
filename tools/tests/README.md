@@ -15,6 +15,14 @@ absolute paths).
 ## What is checked
 
 - `checks/syntax.mjs` - every `.js` file in both variants parses (`vm.Script`).
+  The classic scripts of one scope (`popup.html` in load order, manifest
+  `background.scripts` in order) are concatenated with `\n;\n` and parsed as one
+  source by V8, so the engine's real rule decides collisions: `const`/`let`/
+  `class` clashes and duplicate inclusion fail, duplicate `function`/`var` pass,
+  strings/comments/regex/destructuring/multiple declarators are handled by the
+  parser, and a failure maps the concatenated line back to `file:line`. Module
+  scripts are separate scopes and are skipped. Self-tests (a)-(j) pin these
+  cases, including duplicate inclusion and the raw-message fallback.
 - `checks/security.mjs` - no `innerHTML =` / `outerHTML =` / `innerHTML +=` /
   `outerHTML +=` / `insertAdjacentHTML(` / `document.write(` / `eval(` /
   `new Function(`, no inline `on*=` handlers or `javascript:` URLs in HTML, no

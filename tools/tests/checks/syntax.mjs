@@ -6,11 +6,18 @@
 // and a top-level `const`/`let`/`class`/`function`/`var` of the same name in another
 // file is a SyntaxError at page load ("Identifier 'x' has already been declared"), and
 // the later script never runs at all. That is exactly how v3.1.15 shipped a dead
-// popup: sync.js `const projectData` vs popup.js `function projectData`. The check
-// below reproduces the browser's rule on the real files, in the real load order.
+// popup: sync.js `const projectData` vs popup.js `function projectData`.
+//
+// Rather than re-implementing JavaScript's declaration rules, the scripts of one
+// scope are concatenated in load order and handed to V8: the engine rejects exactly
+// what the browser rejects (const/let/class clashes, duplicate function accepted,
+// var accepted, destructuring, multiple declarators, comments, strings and regex
+// literals handled for free). `\n;\n` terminates the last statement of each file so
+// two files can never be glued into one token. V8 reports a line in the concatenated
+// string; an offset table maps it back to the real file:line.
 import vm from "node:vm";
 import { VARIANTS } from "../lib/paths.mjs";
-import { isFile, lineAt, listFiles, readText } from "../lib/source.mjs";
+import { isFile, listFiles, readText } from "../lib/source.mjs";
 import { attributeValue, tokenizeHtml } from "../lib/html.mjs";
 
 function syntaxError(rel, err) {
@@ -20,174 +27,97 @@ function syntaxError(rel, err) {
   return match ? `${rel}:${match[1]}: ${err.message}` : `${rel}: ${err.message}`;
 }
 
-/* ---------- top-level declarations of a classic script ---------- */
-// The shipped files put every top-level declaration on its own line at column 0, so a
-// declaration is recognised at brace depth 0 with its keyword starting the line. A
-// real tokenizer is not needed for that rule, but strings, template literals (with
-// nested `${}` expressions), comments and regex literals MUST be skipped or a keyword
-// inside them would be read as code. `async function` is handled because popup.js
-// uses it at top level.
-const DECL_KEYWORDS = new Set(["function", "const", "let", "class", "var"]);
-const REGEX_AFTER_PUNCT = new Set([..."(=,:;[!&|?{};+-*%^~<>"]);
-const REGEX_AFTER_WORD = new Set([
-  "return", "typeof", "case", "in", "of", "delete", "void", "new", "do", "else", "yield", "await", "instanceof",
-]);
-const WS = new Set([" ", "\t", "\n", "\r", "\f", "\v", "\u00a0", "\ufeff"]);
-const IDENT_RE = /[A-Za-z_$][A-Za-z0-9_$]*/y;
+/* ---------- one classic-script scope, parsed by the engine ---------- */
+const JOIN = "\n;\n";
+const LINE_BREAK = /\r\n|[\r\n\u2028\u2029]/g;
+const IDENTIFIER = /[A-Za-z_$][A-Za-z0-9_$]*/g;
+// A declaration keyword already read on the line, before the identifier: enough to
+// point a collision report at the right line for `var`, `function`, destructuring
+// (`const { a }`) and multiple declarators (`const x = 1, a = 2`).
+const DECLARATION_BEFORE = /(?:^|[^\w$])(?:async\s+function|function|const|let|var|class)(?![$\w])/;
 
-function readIdent(js, i) {
-  IDENT_RE.lastIndex = i;
-  const match = IDENT_RE.exec(js);
-  return match ? match[0] : null;
+function countLines(src) {
+  return (src.match(LINE_BREAK) || []).length + 1;
 }
-function skipWs(js, i) {
-  while (i < js.length && WS.has(js[i])) i++;
-  return i;
-}
-function skipLineComment(js, i) {
-  const end = js.indexOf("\n", i);
-  return end === -1 ? js.length : end;
-}
-function skipBlockComment(js, i) {
-  const end = js.indexOf("*/", i + 2);
-  return end === -1 ? js.length : end + 2;
-}
-function skipQuoted(js, i) {
-  const quote = js[i];
-  for (let j = i + 1; j < js.length; j++) {
-    if (js[j] === "\\") { j++; continue; }
-    if (js[j] === quote) return j + 1;
-    if (js[j] === "\n") return j; // unterminated: the per-file parse check reports it
-  }
-  return js.length;
-}
-function skipTemplateExpr(js, i) {
-  let depth = 1;
-  let j = i;
-  while (j < js.length) {
-    const c = js[j];
-    if (c === "/" && js[j + 1] === "/") { j = skipLineComment(js, j); continue; }
-    if (c === "/" && js[j + 1] === "*") { j = skipBlockComment(js, j); continue; }
-    if (c === '"' || c === "'") { j = skipQuoted(js, j); continue; }
-    if (c === "`") { j = skipTemplate(js, j); continue; }
-    if (c === "{") { depth++; j++; continue; }
-    if (c === "}") { depth--; j++; if (depth === 0) return j; continue; }
-    j++;
-  }
-  return js.length;
-}
-function skipTemplate(js, i) {
-  let j = i + 1;
-  while (j < js.length) {
-    const c = js[j];
-    if (c === "\\") { j += 2; continue; }
-    if (c === "`") return j + 1;
-    if (c === "$" && js[j + 1] === "{") { j = skipTemplateExpr(js, j + 2); continue; }
-    j++;
-  }
-  return js.length;
-}
-function skipRegex(js, i) {
-  let inClass = false;
-  for (let j = i + 1; j < js.length; j++) {
-    const c = js[j];
-    if (c === "\\") { j++; continue; }
-    if (c === "\n") return j; // not a regex after all: leave the line to the scanner
-    if (c === "[") inClass = true;
-    else if (c === "]") inClass = false;
-    else if (c === "/" && !inClass) {
-      j++;
-      while (j < js.length && /[a-z]/i.test(js[j])) j++;
-      return j;
-    }
-  }
-  return js.length;
-}
-function declarationAt(js, keyword, afterKeyword) {
-  let j = skipWs(js, afterKeyword);
-  if (keyword === "function") {
-    if (js[j] === "*") j = skipWs(js, j + 1);
-  } else if (keyword === "const" || keyword === "let" || keyword === "var") {
-    if (js[j] === "{" || js[j] === "[") return null; // destructuring: no single name to compare
-  }
-  const name = readIdent(js, j);
-  return name ? { name, kind: keyword } : null;
-}
-// -> [{ name, kind, line }]
-function topLevelDeclarations(js) {
-  const out = [];
-  let i = 0;
-  let depth = 0;
-  let prev = ""; // last significant token, used to tell a regex literal from a division
-  while (i < js.length) {
-    const c = js[i];
-    if (WS.has(c)) { i++; continue; }
-    if (c === "/" && js[i + 1] === "/") { i = skipLineComment(js, i); continue; }
-    if (c === "/" && js[i + 1] === "*") { i = skipBlockComment(js, i); continue; }
-    if (c === '"' || c === "'") { i = skipQuoted(js, i); prev = "literal"; continue; }
-    if (c === "`") { i = skipTemplate(js, i); prev = "literal"; continue; }
-    if (c === "/") {
-      if (prev === "" || REGEX_AFTER_PUNCT.has(prev) || REGEX_AFTER_WORD.has(prev)) {
-        i = skipRegex(js, i);
-        prev = "literal";
-        continue;
-      }
-      prev = "/";
-      i++;
-      continue;
-    }
-    if (c === "{") { depth++; prev = "{"; i++; continue; }
-    if (c === "}") { depth = Math.max(0, depth - 1); prev = "}"; i++; continue; }
-
-    const word = readIdent(js, i);
-    if (word) {
-      const atLineStart = i === 0 || js[i - 1] === "\n" || js[i - 1] === "\r";
-      if (depth === 0 && atLineStart) {
-        if (word === "async") {
-          const fn = skipWs(js, i + word.length);
-          if (js.startsWith("function", fn)) {
-            const decl = declarationAt(js, "function", fn + "function".length);
-            if (decl) out.push({ ...decl, line: lineAt(js, i) });
-          }
-        } else if (DECL_KEYWORDS.has(word)) {
-          const decl = declarationAt(js, word, i + word.length);
-          if (decl) out.push({ ...decl, line: lineAt(js, i) });
-        }
-      }
-      prev = word;
-      i += word.length;
-      continue;
-    }
-    if (c >= "0" && c <= "9") {
-      let j = i + 1;
-      while (j < js.length && /[0-9A-Za-z_.]/.test(js[j])) j++;
-      prev = "literal";
-      i = j;
-      continue;
-    }
-    prev = c;
-    i++;
-  }
-  return out;
+function splitLines(src) {
+  return src.split(/\r\n|[\r\n\u2028\u2029]/);
 }
 
-// Names declared at top level by at least two *different* files of `scripts`
-// ([{ rel, file }], in load order). One file declaring a name twice is a plain
-// per-file parse error and is already caught above; the cross-file case is the
-// one only the browser sees at load time.
-function crossFileClashes(scripts) {
-  const byName = new Map();
+// -> { code, starts: [{ rel, file, start, lines }] } in load order
+function joinedScope(scripts) {
+  const starts = [];
+  let line = 1;
+  for (let i = 0; i < scripts.length; i++) {
+    if (i > 0) line += 2; // JOIN contains two newlines
+    const lines = countLines(scripts[i].src);
+    starts.push({
+      rel: scripts[i].rel,
+      file: scripts[i].file,
+      start: line,
+      lines,
+    });
+    line += lines - 1;
+  }
+  return { code: scripts.map((script) => script.src).join(JOIN), starts };
+}
+
+// V8 puts "filename:line" as the first line of a compile-error stack.
+function reportedLine(err) {
+  const head = String((err && err.stack) || "").split("\n")[0];
+  const match = /:(\d+)\s*$/.exec(head);
+  return match ? Number(match[1]) : 1;
+}
+
+function locate(starts, line) {
+  let found = starts[0];
+  for (const start of starts) if (start.start <= line) found = start;
+  const local = Math.min(Math.max(line - found.start + 1, 1), found.lines);
+  return { rel: found.rel, file: found.file, line: local };
+}
+
+// Best-effort line of the top-level declaration of `name` in each file, used only to
+// make the report actionable. Whether the scope is legal was decided by V8 above.
+function declaresName(line, name) {
+  IDENTIFIER.lastIndex = 0;
+  let match;
+  while ((match = IDENTIFIER.exec(line))) {
+    if (match[0] !== name) continue;
+    if (DECLARATION_BEFORE.test(line.slice(0, match.index))) return true;
+  }
+  return false;
+}
+function declarationSites(scripts, name) {
+  const sites = [];
   for (const script of scripts) {
-    for (const decl of topLevelDeclarations(readText(script.rel))) {
-      if (!byName.has(decl.name)) byName.set(decl.name, []);
-      byName.get(decl.name).push({ ...decl, file: script.file });
-    }
+    const index = splitLines(script.src).findIndex((line) => declaresName(line, name));
+    if (index !== -1) sites.push(`${script.file}:${index + 1}`);
   }
-  return [...byName.entries()].filter(([, list]) => new Set(list.map((d) => d.file)).size > 1);
+  return sites;
 }
-function clashLines(clashes) {
-  return clashes.map(([name, list]) =>
-    `${name}: ${list.map((d) => `${d.file}:${d.line} (${d.kind})`).join(" vs ")}`);
+
+// Parse the whole scope the way the browser does. -> null, or a failure record:
+// { message, name, at: {rel,file,line}, detail }
+function scopeFailure(scripts, filename) {
+  if (scripts.length === 0) return null;
+  const { code, starts } = joinedScope(scripts);
+  try {
+    new vm.Script(code, { filename });
+    return null;
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err;
+    const at = locate(starts, reportedLine(err));
+    const named = /Identifier '([^']+)' has already been declared/.exec(err.message);
+    const name = named ? named[1] : null;
+    const sites = name ? declarationSites(scripts, name) : [];
+    return {
+      message: err.message,
+      name,
+      at,
+      detail: sites.length >= 2
+        ? `${name}: ${sites.join(" vs ")}`
+        : `${err.message} (${at.rel}:${at.line})`,
+    };
+  }
 }
 
 /* The background scripts, in load order, derived from the manifest itself.
@@ -197,14 +127,7 @@ function clashLines(clashes) {
    menus simply never run. Chrome's `background.service_worker` is a single file, but
    it is derived the same way so a second entry cannot be added unnoticed. A worker
    declared `"type": "module"` has one scope per file and cannot clash. */
-function manifestBackgroundScripts(dir) {
-  const manifestRel = `${dir}/manifest.json`;
-  let manifest;
-  try {
-    manifest = JSON.parse(readText(manifestRel));
-  } catch (err) {
-    throw new Error(`${manifestRel}: ${err.message}`);
-  }
+function backgroundEntries(manifestRel, manifest) {
   const background = (manifest && manifest.background) || {};
   if (String(background.type || "").trim().toLowerCase() === "module") return [];
   const listed = Array.isArray(background.scripts) ? background.scripts : null;
@@ -218,36 +141,164 @@ function manifestBackgroundScripts(dir) {
     if (typeof entry !== "string" || !entry.trim()) {
       throw new Error(`${manifestRel}: background script #${index + 1} is not a non-empty path`);
     }
-    const file = entry.trim();
+    return entry.trim();
+  });
+}
+
+function manifestBackgroundScripts(dir) {
+  const manifestRel = `${dir}/manifest.json`;
+  let manifest;
+  try {
+    manifest = JSON.parse(readText(manifestRel));
+  } catch (err) {
+    throw new Error(`${manifestRel}: ${err.message}`);
+  }
+  return backgroundEntries(manifestRel, manifest).map((file) => {
     const rel = `${dir}/${file.replace(/^\.\//, "")}`;
     if (!isFile(rel)) {
       throw new Error(`${manifestRel}: background script "${file}" points at a missing file (${rel})`);
     }
-    return { rel, file };
+    return { rel, file, src: readText(rel) };
   });
 }
 
 /* The classic scripts a page loads, in load order, derived from its own <script src>
    tags. Inline scripts and type="module" scripts have a different scope (module) or
    none are shipped; remote URLs are not part of the extension and are ignored. */
-function classicScriptsOf(htmlRel) {
-  const html = readText(htmlRel);
-  const dir = htmlRel.slice(0, htmlRel.lastIndexOf("/"));
+function scriptTagsOf(html, htmlRel) {
+  const slash = htmlRel.lastIndexOf("/");
+  const dir = slash === -1 ? "" : htmlRel.slice(0, slash);
   const scripts = [];
   for (const tag of tokenizeHtml(html).tags) {
     if (tag.closing || tag.name !== "script") continue;
     const src = attributeValue(tag, "src");
     if (!src) continue;
-    const type = attributeValue(tag, "type");
-    if (type && type.trim().toLowerCase() === "module") continue;
     if (/^[a-z][a-z0-9+.-]*:/i.test(src) || src.startsWith("//")) continue;
+    const type = attributeValue(tag, "type");
     const file = src.replace(/^\.\//, "");
-    const rel = `${dir}/${file}`;
-    if (!isFile(rel)) throw new Error(`${htmlRel}: <script src="${src}"> points at a missing file (${rel})`);
-    scripts.push({ rel, file });
+    scripts.push({
+      file,
+      rel: dir ? `${dir}/${file}` : file,
+      module: Boolean(type && type.trim().toLowerCase() === "module"),
+    });
   }
-  if (scripts.length === 0) throw new Error(`${htmlRel}: no classic <script src> found`);
   return scripts;
+}
+
+function classicScriptsOf(htmlRel) {
+  const html = readText(htmlRel);
+  const all = scriptTagsOf(html, htmlRel);
+  const classic = all.filter((script) => !script.module);
+  if (all.length === 0) throw new Error(`${htmlRel}: no <script src> found`);
+  if (classic.length === 0) return []; // nothing shares a classic scope
+  return classic.map(({ rel, file }) => {
+    if (!isFile(rel)) throw new Error(`${htmlRel}: <script src="${file}"> points at a missing file (${rel})`);
+    return { rel, file, src: readText(rel) };
+  });
+}
+
+/* ---------- self-tests of the collision engine ---------- */
+const FIXTURE_FILES = ["fixture-a.js", "fixture-b.js"];
+
+function fixtureScripts(sources) {
+  return sources.map((src, index) => ({
+    file: FIXTURE_FILES[index],
+    rel: `fixtures/${FIXTURE_FILES[index]}`,
+    src,
+  }));
+}
+
+function expectScope(label, sources, expectedDetail) {
+  const failure = scopeFailure(fixtureScripts(sources), "fixture.html");
+  if (expectedDetail) {
+    if (!failure) throw new Error(`${label}: expected a SyntaxError, the engine accepted the scope`);
+    if (!failure.detail.includes(expectedDetail)) {
+      throw new Error(`${label}: wrong collision report\n  got:  ${failure.detail}\n  want: ${expectedDetail}`);
+    }
+    return;
+  }
+  if (failure) {
+    throw new Error(
+      `${label}: expected the engine to accept the scope, got "${failure.message}" at ${failure.at.rel}:${failure.at.line}`,
+    );
+  }
+}
+
+function registerSelfTests(suite) {
+  suite.test('syntax self-test (a): "const a" + "function a" fails in one classic scope', () => {
+    expectScope("(a)", ["const a = 1;", "function a() {}"], "a: fixture-a.js:1 vs fixture-b.js:1");
+  });
+
+  suite.test('syntax self-test (b): "var a" + "const a" fails in one classic scope', () => {
+    expectScope("(b)", ["var a;", "const a = 1;"], "a: fixture-a.js:1 vs fixture-b.js:1");
+  });
+
+  suite.test('syntax self-test (c): "function a" twice is accepted in one classic scope', () => {
+    expectScope("(c)", ["function a() {}", "function a() {}"], null);
+  });
+
+  suite.test('syntax self-test (d): "var a" twice is accepted in one classic scope', () => {
+    expectScope("(d)", ["var a;", "var a;"], null);
+  });
+
+  suite.test('syntax self-test (e): a second declarator collides ("const x = 1, a = 2" + "let a")', () => {
+    expectScope("(e)", ["const x = 1, a = 2;", "let a;"], "a: fixture-a.js:1 vs fixture-b.js:1");
+  });
+
+  suite.test('syntax self-test (f): destructuring collides ("const { a } = o" + "const a")', () => {
+    expectScope("(f)", ["const { a } = o;", "const a = 1;"], "a: fixture-a.js:1 vs fixture-b.js:1");
+  });
+
+  suite.test("syntax self-test (g): indented top-level declarations are seen (let a twice)", () => {
+    expectScope("(g)", ["  let a = 1;", "  let a = 2;"], "a: fixture-a.js:1 vs fixture-b.js:1");
+  });
+
+  suite.test("syntax self-test (h): module-typed scripts keep separate scopes (same name passes)", () => {
+    const html = [
+      '<script type="module" src="./fixture-a.js"></script>',
+      '<script type="module" src="./fixture-b.js"></script>',
+    ].join("\n");
+    const tags = scriptTagsOf(html, "fixture/popup.html");
+    if (tags.length !== 2 || tags.some((tag) => !tag.module)) {
+      throw new Error(`(h): module scripts were not both recognised as modules: ${JSON.stringify(tags)}`);
+    }
+    const classic = tags
+      .filter((tag) => !tag.module)
+      .map((tag) => ({ file: tag.file, rel: tag.rel, src: "const a = 1;" }));
+    expectScope("(h) popup", classic.map((script) => script.src), null);
+
+    const entries = backgroundEntries("fixture/manifest.json", {
+      background: { type: "module", scripts: ["fixture-a.js", "fixture-b.js"] },
+    });
+    if (entries.length !== 0) {
+      throw new Error(`(h): a module background must not be concatenated, got ${entries.join(", ")}`);
+    }
+    const background = entries.map((file) => ({ file, rel: file, src: "const a = 1;" }));
+    if (scopeFailure(background, "fixture/manifest.json") !== null) {
+      throw new Error("(h): module background scripts were parsed as one classic scope");
+    }
+  });
+
+  suite.test("syntax self-test (i): the same classic file included twice is parsed twice", () => {
+    const script = { file: "fixture-a.js", rel: "fixtures/fixture-a.js", src: "const a = 1;" };
+    const failure = scopeFailure([script, { ...script }], "fixture.html");
+    if (!failure) throw new Error("(i): duplicate inclusion of a const declaration was accepted");
+    const expected = "a: fixture-a.js:1 vs fixture-a.js:1";
+    if (!failure.detail.includes(expected)) {
+      throw new Error(`(i): wrong collision report\n  got:  ${failure.detail}\n  want: ${expected}`);
+    }
+  });
+
+  suite.test("syntax self-test (j): a plain syntax error falls back to the raw message + mapped file:line", () => {
+    const failure = scopeFailure(fixtureScripts(["const = 1;", "var a;"]), "fixture.html");
+    if (!failure) throw new Error("(j): expected a SyntaxError");
+    if (!failure.detail.includes(failure.message)) {
+      throw new Error(`(j): raw message missing from the report\n  got:  ${failure.detail}\n  want: ${failure.message}`);
+    }
+    if (!failure.detail.includes("(fixtures/fixture-a.js:1)")) {
+      throw new Error(`(j): wrong mapped location\n  got: ${failure.detail}\n  want: fixtures/fixture-a.js:1`);
+    }
+  });
 }
 
 export function register(suite) {
@@ -270,24 +321,27 @@ export function register(suite) {
     });
 
     suite.test(`syntax[${variant.id}]: no top-level name declared by two classic scripts of popup.html`, () => {
-      const clashes = crossFileClashes(classicScriptsOf(`${variant.dir}/popup.html`));
-      if (clashes.length) {
+      const htmlRel = `${variant.dir}/popup.html`;
+      const failure = scopeFailure(classicScriptsOf(htmlRel), htmlRel);
+      if (failure) {
         throw new Error(
-          `${clashes.length} top-level name(s) declared by two classic scripts of popup.html: `
-          + `fatal SyntaxError at load, the later script never runs\n${clashLines(clashes).join("\n")}`
+          `${htmlRel}: classic scripts do not share a valid global scope; `
+          + `fatal SyntaxError at load, the later script never runs\n${failure.detail}`,
         );
       }
     });
 
     suite.test(`syntax[${variant.id}]: no top-level name declared by two background scripts`, () => {
-      const clashes = crossFileClashes(manifestBackgroundScripts(variant.dir));
-      if (clashes.length) {
+      const failure = scopeFailure(manifestBackgroundScripts(variant.dir), `${variant.dir}/manifest.json`);
+      if (failure) {
         throw new Error(
-          `${clashes.length} top-level name(s) declared by two background scripts: `
+          `${variant.dir}/manifest.json: background scripts do not share a valid global scope; `
           + `fatal SyntaxError when the background starts, sync/reminders/context menus never run\n`
-          + clashLines(clashes).join("\n")
+          + failure.detail,
         );
       }
     });
   }
+
+  registerSelfTests(suite);
 }
