@@ -61,7 +61,9 @@ function uniqueIds(list, prefix) {
   for (const item of list) {
     let id = item.id;
     if (counts.get(id) > 1) {
-      const json = JSON.stringify(item);
+      // `open` est un état d'affichage de session : il ne fait pas partie de l'identité. Deux entrées
+      // qui n'en diffèrent pas restent distinctes grâce au sel ci-dessous, jamais grâce à `open`.
+      const json = JSON.stringify(item, (k, v) => (k === "open" ? undefined : v));
       let salt = 0, nid;
       do { nid = stableId(prefix, ["dup", id, json, salt].join("\u0000")); salt++; } while (used.has(nid));
       used.add(nid);
@@ -132,9 +134,10 @@ function sanitizeProject(p) {
   const time = typeof p.time === "string" && TIME_RE.test(p.time) ? p.time : "09:00";
   const remind = REMINDS_ALLOWED.includes(String(p.remind)) ? String(p.remind) : "none";
   // Même principe que pour les tâches : base historique inchangée, champs distinctifs en plus.
+  // `open` est un état d'affichage de session : il ne doit jamais changer l'identité d'un projet
+  // (sinon un appareil qui le persiste encore fabrique un doublon du même projet).
   const base = [name, p.color, p.due, p.time, p.updatedAt].join("\u0000");
   const extra = [];
-  if (open) extra.push("open=1");
   if (remind !== "none") extra.push("remind=" + remind);
   if (subs.length) extra.push("subs=" + subs.map(s => s.id + ":" + s.text + ":" + (s.done ? 1 : 0)).join("\u0001"));
   const fallback = stableId("p", extra.length ? base + "\u0000" + extra.join("\u0000") : base);
