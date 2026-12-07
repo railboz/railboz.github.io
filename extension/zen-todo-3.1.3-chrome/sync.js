@@ -510,7 +510,7 @@ async function buildLocal() {
   const s = await api.storage.local.get({ tasks: [], projects: [], del: null, setTs: 0, lang: null, badge: true, sound: true, sortBy: "manual", defaultPriority: "medium", filter: "all", theme: "dark", syncRev: 0 });
   return {
     tasks: parseList(s.tasks, sanitizeTask, "x", 5000),
-    projects: parseList(s.projects, sanitizeProject, "p", 500),
+    projects: projectData(parseList(s.projects, sanitizeProject, "p", 500)),
     del: normDel(s.del),
     set: normSet({ lang: s.lang, badge: s.badge, sound: s.sound, sortBy: s.sortBy, defaultPriority: s.defaultPriority, filter: s.filter, theme: s.theme, ts: Number(s.setTs) || 0 }),
     rev: Number(s.syncRev) || 0   // compteur de révision du popup, lu dans le même instantané que les données ; absent = 0 (migration)
@@ -572,14 +572,18 @@ function mergeItems(localList, remoteList, tombs) {
   }
   return [...fresh, ...kept];
 }
+/* `open` est un état d'affichage du popup, pas une donnée : il ne part jamais vers le Drive et
+   n'en revient jamais. On le retire des listes comparées et fusionnées (copies, sans mutation),
+   sinon `writePlan` verrait une différence permanente et la synchro rouvrirait les projets. */
+const projectData = (list) => (Array.isArray(list) ? list : []).map(({ open, ...p }) => p);
 function mergeDocs(local, remote) {
   const del = mergeDel(local.del, remote ? normDel(remote.del) : { t: {}, p: {} });
   const rTasks = parseList(remote && remote.tasks, sanitizeTask, "x", 5000);
-  const rProjects = parseList(remote && remote.projects, sanitizeProject, "p", 500);
+  const rProjects = projectData(parseList(remote && remote.projects, sanitizeProject, "p", 500));
   const rSet = remote ? normSet(remote.set) : null;
   return {
     tasks: mergeItems(local.tasks, rTasks, del.t),
-    projects: mergeItems(local.projects, rProjects, del.p),
+    projects: mergeItems(projectData(local.projects), rProjects, del.p),
     del,
     set: newerSet(local.set, rSet)   // réglages : le bloc le plus récent gagne, départage stable à égalité
   };

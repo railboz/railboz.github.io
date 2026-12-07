@@ -804,7 +804,7 @@ async function taskToProject(task) {
   if (idx < 0) return;
   const lines = (task.note || "").split(/\r?\n/).map(s => s.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim()).filter(Boolean);
   const p = {
-    id: newId(), name: task.text, color: PRIO_COLOR[task.priority] || "#7c5cff", open: true, updatedAt: Date.now(),
+    id: newId(), name: task.text, color: PRIO_COLOR[task.priority] || "#7c5cff", open: false, updatedAt: Date.now(),
     due: task.due || null, time: task.time || "09:00", remind: task.due ? (task.remind || "none") : "none",
     subs: lines.map(text => ({ id: newId(), text: text.slice(0, 200), done: !!task.done }))
   };
@@ -827,11 +827,27 @@ const isProjectLate = (p) => !!p.due && !isProjectDone(p) && p.due < todayIso();
 const PROJECT_COLORS = ["#7c5cff", "#34d399", "#f59e0b", "#fb7185", "#38bdf8", "#f472b6"];
 function projPct(p) { return p.subs.length ? Math.round(p.subs.filter(s => s.done).length / p.subs.length * 100) : 0; }
 
+/* `open` est un état d'affichage de la SESSION : jamais une donnée. Les objets en mémoire le
+   gardent pour le rendu, mais toute copie écrite (stockage local, sauvegarde, synchro) en est
+   privée — sinon la synchro le renvoie et l'onChanged rouvrirait les projets au lancement.
+   Ne modifie pas les objets reçus : `open` reste disponible pour la liste affichée. */
+function projectData(list) { return list.map(({ open, ...p }) => p); }
+/* Reconstruit une liste venue de l'extérieur (stockage, synchro, sauvegarde) en gardant l'état de
+   dépliage de la session par identifiant : une écriture externe ne peut ni ouvrir ni refermer un
+   projet. `closed` force tout à replié (démarrage). */
+function adoptProjects(list, prev, closed) {
+  const wasOpen = new Map();
+  for (const p of prev || []) wasOpen.set(p.id, !!p.open);
+  const out = normProjects(list);
+  for (const p of out) p.open = !closed && wasOpen.get(p.id) === true;
+  return out;
+}
+
 function persistProjects() {
   pendingProjects = null;
   for (const p of projects) { p.name = cleanText(p.name, 80); for (const s of p.subs) s.text = cleanText(s.text, 200); }
   Sync.markDirty();
-  withRev({ projects });
+  withRev({ projects: projectData(projects) });
 }
 function animateOut(li, fn) {
   if (li && !reduceMotion()) { li.classList.add("leaving"); setTimeout(fn, 190); } else fn();
@@ -855,7 +871,7 @@ function updateHeader() {
 function renderProjects() {
   if (!editingProject) projectEditCache = null;   // édition terminée : libérer les formulaires
   if (!editingSub) subEditCache = null;
-  if (!editingProject && !editingSub && pendingProjects) { projects = normProjects(pendingProjects); pendingProjects = null; }
+  if (!editingProject && !editingSub && pendingProjects) { projects = adoptProjects(pendingProjects, projects); pendingProjects = null; }
   const focus = captureFocus();
   const pl = $("project-list");
   $("projects-empty").hidden = projects.length > 0;
@@ -889,11 +905,10 @@ function projectNode(p) {
   const tog = el("button", "p-toggle", SVG.chevron);
   tog.type = "button"; tog.title = t(p.open ? "collapse" : "expand"); tog.setAttribute("aria-label", tog.title);
   tog.setAttribute("aria-expanded", String(!!p.open));
-  // p.open est un état d'affichage : ne pas toucher updatedAt, sinon replier un projet ferait
-  // gagner tout l'objet et écraserait une sous-tâche ajoutée sur un autre appareil.
+  // p.open est un état d'affichage de la session, pas une donnée : ni updatedAt, ni écriture.
   const flip = () => {
     const pid = p.id;
-    p.open = !p.open; persistProjects(); renderProjects();
+    p.open = !p.open; renderProjects();
     focusProjectToggle(pid);   // la liste est reconstruite : rendre le focus au bouton de dépliage
   };
   tog.addEventListener("click", flip);
@@ -1071,7 +1086,7 @@ function projectEditNode(p) {
 // Même principe que adoptPending, pour les projets (et leurs sous-tâches).
 function adoptPendingProjects(p, s) {
   if (!pendingProjects) return { p, s };
-  const fresh = normProjects(pendingProjects); pendingProjects = null;
+  const fresh = adoptProjects(pendingProjects, projects); pendingProjects = null;
   projects = fresh;
   const np = fresh.find(x => x.id === p.id);
   if (!np) { projects.unshift(p); return { p, s }; }
@@ -1139,7 +1154,7 @@ $("project-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const v = $("new-project").value.trim();
   if (!v) { $("new-project").focus(); return; }
-  const p = { id: newId(), name: v, color: PROJECT_COLORS[projects.length % PROJECT_COLORS.length], open: true, updatedAt: Date.now(), subs: [] };
+  const p = { id: newId(), name: v, color: PROJECT_COLORS[projects.length % PROJECT_COLORS.length], open: false, updatedAt: Date.now(), subs: [] };
   projects.unshift(p); enterProj = p.id; focusSubFor = p.id;
   $("new-project").value = "";
   persistProjects(); renderProjects(); playSound("add");
@@ -1517,7 +1532,7 @@ $("restore-backup").addEventListener("click", async () => {
   if (!backup || !Array.isArray(backup.tasks) || !Array.isArray(backup.projects)) return;
   const now = Date.now();
   tasks = normTasks(backup.tasks).map(x => ({ ...x, updatedAt: now }));
-  projects = normProjects(backup.projects).map(p => ({ ...p, updatedAt: now }));
+  projects = adoptProjects(backup.projects, projects).map(p => ({ ...p, updatedAt: now }));
   tasks.forEach(x => { delete syncDel.t[x.id]; });
   projects.forEach(p => { delete syncDel.p[p.id]; });
   withRev({ del: syncDel });
@@ -1644,7 +1659,7 @@ function sameProjects(a, b) {
     const x = a[i], y = b[i];
     if (!x || !y) return false;
     if (x.id !== y.id || x.name !== y.name || x.color !== y.color || x.due !== y.due
-      || x.time !== y.time || x.remind !== y.remind || !!x.open !== !!y.open
+      || x.time !== y.time || x.remind !== y.remind
       || (x.updatedAt || 0) !== (y.updatedAt || 0)) return false;
     const sx = Array.isArray(x.subs) ? x.subs : [], sy = Array.isArray(y.subs) ? y.subs : [];
     if (sx.length !== sy.length) return false;
@@ -1670,7 +1685,7 @@ api.storage.onChanged.addListener((ch) => {
   }
   if (ch.projects && !sameProjects(ch.projects.newValue, projects)) {
     if (editingProject || editingSub) pendingProjects = ch.projects.newValue;   // édition en cours : on attend sa fin
-    else { projects = normProjects(ch.projects.newValue); if (currentTab === "projects") renderProjectsKeepInput(); }
+    else { projects = adoptProjects(ch.projects.newValue, projects); if (currentTab === "projects") renderProjectsKeepInput(); }
   }
   if (ch.tasks && !sameTasks(ch.tasks.newValue, tasks)) {
     if (editingId) pendingTasks = ch.tasks.newValue;   // édition en cours : reconstruire la liste effacerait la saisie
