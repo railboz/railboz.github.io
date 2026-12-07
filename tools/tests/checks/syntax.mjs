@@ -171,6 +171,62 @@ function topLevelDeclarations(js) {
   return out;
 }
 
+// Names declared at top level by at least two *different* files of `scripts`
+// ([{ rel, file }], in load order). One file declaring a name twice is a plain
+// per-file parse error and is already caught above; the cross-file case is the
+// one only the browser sees at load time.
+function crossFileClashes(scripts) {
+  const byName = new Map();
+  for (const script of scripts) {
+    for (const decl of topLevelDeclarations(readText(script.rel))) {
+      if (!byName.has(decl.name)) byName.set(decl.name, []);
+      byName.get(decl.name).push({ ...decl, file: script.file });
+    }
+  }
+  return [...byName.entries()].filter(([, list]) => new Set(list.map((d) => d.file)).size > 1);
+}
+function clashLines(clashes) {
+  return clashes.map(([name, list]) =>
+    `${name}: ${list.map((d) => `${d.file}:${d.line} (${d.kind})`).join(" vs ")}`);
+}
+
+/* The background scripts, in load order, derived from the manifest itself.
+   Firefox loads `background.scripts` as *classic* scripts, so they share ONE global
+   lexical environment exactly like popup.html's scripts: a duplicate top-level name
+   is a SyntaxError when the background starts, and then sync, reminders and context
+   menus simply never run. Chrome's `background.service_worker` is a single file, but
+   it is derived the same way so a second entry cannot be added unnoticed. A worker
+   declared `"type": "module"` has one scope per file and cannot clash. */
+function manifestBackgroundScripts(dir) {
+  const manifestRel = `${dir}/manifest.json`;
+  let manifest;
+  try {
+    manifest = JSON.parse(readText(manifestRel));
+  } catch (err) {
+    throw new Error(`${manifestRel}: ${err.message}`);
+  }
+  const background = (manifest && manifest.background) || {};
+  if (String(background.type || "").trim().toLowerCase() === "module") return [];
+  const listed = Array.isArray(background.scripts) ? background.scripts : null;
+  const entries = listed && listed.length
+    ? listed
+    : (typeof background.service_worker === "string" ? [background.service_worker] : []);
+  if (entries.length === 0) {
+    throw new Error(`${manifestRel}: no background.scripts list and no background.service_worker`);
+  }
+  return entries.map((entry, index) => {
+    if (typeof entry !== "string" || !entry.trim()) {
+      throw new Error(`${manifestRel}: background script #${index + 1} is not a non-empty path`);
+    }
+    const file = entry.trim();
+    const rel = `${dir}/${file.replace(/^\.\//, "")}`;
+    if (!isFile(rel)) {
+      throw new Error(`${manifestRel}: background script "${file}" points at a missing file (${rel})`);
+    }
+    return { rel, file };
+  });
+}
+
 /* The classic scripts a page loads, in load order, derived from its own <script src>
    tags. Inline scripts and type="module" scripts have a different scope (module) or
    none are shipped; remote URLs are not part of the extension and are ignored. */
@@ -214,21 +270,22 @@ export function register(suite) {
     });
 
     suite.test(`syntax[${variant.id}]: no top-level name declared by two classic scripts of popup.html`, () => {
-      const scripts = classicScriptsOf(`${variant.dir}/popup.html`);
-      const byName = new Map();
-      for (const script of scripts) {
-        for (const decl of topLevelDeclarations(readText(script.rel))) {
-          if (!byName.has(decl.name)) byName.set(decl.name, []);
-          byName.get(decl.name).push({ ...decl, file: script.file, rel: script.rel });
-        }
-      }
-      const clashes = [...byName.entries()].filter(([, list]) => new Set(list.map((d) => d.file)).size > 1);
+      const clashes = crossFileClashes(classicScriptsOf(`${variant.dir}/popup.html`));
       if (clashes.length) {
-        const lines = clashes.map(([name, list]) =>
-          `${name}: ${list.map((d) => `${d.file}:${d.line} (${d.kind})`).join(" vs ")}`);
         throw new Error(
           `${clashes.length} top-level name(s) declared by two classic scripts of popup.html: `
-          + `fatal SyntaxError at load, the later script never runs\n${lines.join("\n")}`
+          + `fatal SyntaxError at load, the later script never runs\n${clashLines(clashes).join("\n")}`
+        );
+      }
+    });
+
+    suite.test(`syntax[${variant.id}]: no top-level name declared by two background scripts`, () => {
+      const clashes = crossFileClashes(manifestBackgroundScripts(variant.dir));
+      if (clashes.length) {
+        throw new Error(
+          `${clashes.length} top-level name(s) declared by two background scripts: `
+          + `fatal SyntaxError when the background starts, sync/reminders/context menus never run\n`
+          + clashLines(clashes).join("\n")
         );
       }
     });
