@@ -13,6 +13,7 @@
 //   S7 signout-partial when the remote revocation fails
 //   S8 anti-duplicate cycle
 //   S9 background.js writes "notified" only when the pass succeeded (static)
+//   open session-only project view state: buildLocal/mergeDocs strip it, writePlan ignores it
 //   cap parseList cap semantics (0 / null / absent / negative, after validation)
 //   boot background.js loads cleanly against the fake API
 //
@@ -707,6 +708,44 @@ export function register(suite) {
       const out = s.runJson(`parseList(${JSON.stringify(list)}, sanitizeTask, "x", 1)`);
       assert.equal(out.length, 1);
       assert.equal(out[0].id, "a");
+    });
+
+    /* ---- open : session-only project view state (v3.1.15) ---- */
+    check("open", "buildLocal/mergeDocs strip the session-only open flag; a sub change still merges", async () => {
+      const w = W();
+      await signedIn(w);
+      const localProject = { id: "p1", name: "Projet", color: "#7c5cff", open: true, due: null, time: "09:00", remind: "none", updatedAt: 1000, subs: [{ id: "s1", text: "a", done: false }] };
+      const remoteProject = { ...localProject, open: true, updatedAt: 2000, subs: [{ id: "s1", text: "a", done: true }] };
+      const remote = docOf([], { projects: [remoteProject], set: setBlock(0) });
+      await w.seed({ projects: [localProject] });
+
+      const local = JSON.parse(await w.run("buildLocal().then((d) => JSON.stringify(d))"));
+      assert.ok(!Object.hasOwn(local.projects[0], "open"), "buildLocal must strip open from the local projects");
+      const merged = JSON.parse(w.run(`JSON.stringify(mergeDocs(${JSON.stringify(local)}, ${JSON.stringify(remote)}))`));
+      assert.equal(merged.projects.length, 1, "project count");
+      assert.ok(merged.projects.every((p) => !Object.hasOwn(p, "open")), "mergeDocs must leave no open key on the merged projects");
+      assert.equal(merged.projects[0].subs[0].done, true, "the remote sub change is still merged");
+      const plan = JSON.parse(w.run(`JSON.stringify(writePlan(${JSON.stringify(local)}, ${JSON.stringify(merged)}))`));
+      assert.ok(Object.hasOwn(plan, "projects"), "a real project change is still written");
+      assert.ok(plan.projects.every((p) => !Object.hasOwn(p, "open")), "the written projects carry no open key");
+    });
+
+    check("open", "only the open flag differs: mergeDocs converges and writePlan writes no projects", async () => {
+      const w = W();
+      await signedIn(w);
+      // local closed, remote open, same updatedAt: before the fix the tie-break picked the
+      // remote object, so the merged list differed only by `open` and was written back.
+      const localProject = { id: "p1", name: "Projet", color: "#7c5cff", open: false, due: null, time: "09:00", remind: "none", updatedAt: 1000, subs: [] };
+      const remoteProject = { ...localProject, open: true };
+      // settings identical to the local defaults (lang null) so no unrelated key enters the plan
+      const remote = docOf([], { projects: [remoteProject], set: { ...setBlock(0), lang: null } });
+      await w.seed({ projects: [localProject] });
+
+      const local = JSON.parse(await w.run("buildLocal().then((d) => JSON.stringify(d))"));
+      const merged = JSON.parse(w.run(`JSON.stringify(mergeDocs(${JSON.stringify(local)}, ${JSON.stringify(remote)}))`));
+      assert.deepEqual(merged.projects, local.projects, "a display-only difference must not become a data difference");
+      const plan = JSON.parse(w.run(`JSON.stringify(writePlan(${JSON.stringify(local)}, ${JSON.stringify(merged)}))`));
+      assert.deepEqual(Object.keys(plan), [], "no storage write at all when only the session open flag differs");
     });
 
     /* ---- boot : background.js in the same sandbox ---- */
