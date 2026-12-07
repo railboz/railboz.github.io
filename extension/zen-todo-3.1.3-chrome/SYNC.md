@@ -56,6 +56,8 @@ puis tapez `browser.identity.getRedirectURL()` dans la console.
 3. Zen Todo → **Options → Compte Google → Se connecter avec Google**.
 
 ## Fonctionnement
+- `open` (projet déplié) est un état d'affichage de la session : jamais écrit dans le stockage,
+  jamais envoyé ni relu par la synchro, jamais restauré depuis une sauvegarde.
 - Synchronisation ~2,5 s après chaque modification (même popup fermé), à l'ouverture du panneau,
   toutes les 15 min en arrière-plan, et via le bouton « Synchroniser ».
 - Une même modification déclenche deux planifications (popup + arrière-plan). Un cycle n'est ignoré que si
