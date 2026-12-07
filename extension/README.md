@@ -1,6 +1,6 @@
 # Zen Todo — carte du code de l'extension
 
-Version 3.1.12. Extension WebExtension MV3 en JavaScript simple : pas de build, pas de npm, pas de
+Version 3.1.15. Extension WebExtension MV3 en JavaScript simple : pas de build, pas de npm, pas de
 dépendance. Les deux variantes se chargent telles quelles.
 
 ## Deux dossiers, un même code
